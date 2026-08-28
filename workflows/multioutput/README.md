@@ -18,6 +18,7 @@ estimate of how well those labels can be predicted from genome sequence, and
 
 | File | Purpose |
 |---|---|
+| `plot_cv_results.py` | Step 4 — figures and the table view from a finished CV run |
 | `build_groups_from_tree.py` | Optional — build leave-one-clade-out CV folds from a newick tree |
 | `reshape_matrix.py` | Step 0 — turn a raw assay matrix into the samples-as-rows layout (skip if already in that shape) |
 | `prepare_inputs.py` | Step 1 — validate the phenotype table, resolve genomes via the manifest, extract protein FASTAs |
@@ -435,6 +436,38 @@ E. coli phages and chance-level performance (AUC 0.46–0.65, mostly negative MC
 on 69 Mycobacterium phages — while fitting the Mycobacterium training data
 perfectly (in-sample macro-F1 = 1.0). Below roughly 100 samples, expect
 memorisation, and never quote an in-sample number.
+
+### Plotting the results
+
+```bash
+python plot_cv_results.py --run msp_cv --out figures/
+```
+
+Several runs at once, to compare fold schemes or strategies:
+
+```bash
+python plot_cv_results.py \
+    --run random=msp_cv --run phylo=msp_phylo_cv --out figures/
+```
+
+Classification runs get per-target AUROC / AUPR / MCC bars — each against the
+baseline its own class balance implies, so a target that merely matches its base
+rate is visibly doing nothing — plus ROC and PR curves with each curve's score in
+the legend. Regression runs get strong-responder detection bars; **R² is omitted
+unless you pass `--include_r2`**, because on zero-inflated targets it understates
+the model and misleads as a headline.
+
+`n_samples` is always shown — in the subtitle when it is the same for every
+target, per-row when it is not, because a target scored on fewer samples is not
+comparable to one scored on all of them.
+
+Curves are drawn only when there are 8 or fewer targets. Past that, colour cannot
+carry identity and the bars do the work — a 73-target ROC overlay is unreadable
+regardless of palette.
+
+Every run also writes `metrics_table.csv`, the table behind the figures. Keep it:
+some palette colours fall below 3:1 contrast on a light surface, so the numbers
+must be legible as text too.
 
 ---
 

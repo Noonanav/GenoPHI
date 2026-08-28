@@ -235,6 +235,18 @@ rank-AUROC, AUPR and precision@K — strong-responder detection. Never propose a
 signed-log or similar transform; it destroys exactly the outliers that carry the
 signal. A target with one strong responder is unmeasurable, not a failure.
 
+### Plotting
+
+```bash
+python plot_cv_results.py --run <label>=<run dir> [--run ...] --out <figdir>
+```
+
+Pass several runs to compare fold schemes or strategies on the same axes. For
+regression, do NOT pass `--include_r2` unless the user asks — R² is the wrong
+headline for zero-inflated fitness and putting it in a figure invites the wrong
+conclusion. The script writes `metrics_table.csv` alongside the figures; keep
+them together.
+
 ## Step 3 — final model
 
 Only after CV shows real signal. If CV was at chance, say so and recommend
