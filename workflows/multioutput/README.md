@@ -18,6 +18,7 @@ estimate of how well those labels can be predicted from genome sequence, and
 
 | File | Purpose |
 |---|---|
+| `build_groups_from_tree.py` | Optional — build leave-one-clade-out CV folds from a newick tree |
 | `reshape_matrix.py` | Step 0 — turn a raw assay matrix into the samples-as-rows layout (skip if already in that shape) |
 | `prepare_inputs.py` | Step 1 — validate the phenotype table, resolve genomes via the manifest, extract protein FASTAs |
 | `submit_run.py` | Steps 2 and 3 — submit cross-validation (`--mode cv`) or final model training (`--mode final`) |
@@ -279,18 +280,86 @@ produces a value for every target, or when you are benchmarking the two.
 > output). Compare per-target metrics on equal coverage, or use
 > `genophi benchmark`.
 
-### Fold structure
+### Fold structure — random or phylogenetic
 
-Random k-fold is the default. For a harder, more honest test, hold out whole
-phylogenetic clades:
+This is a real choice, not a detail. The two schemes answer different questions.
+
+| | Random k-fold (default) | Leave-one-clade-out |
+|---|---|---|
+| Asks | can it predict a phage **like ones it has seen**? | can it predict an **unseen lineage**? |
+| Held out | a random slice | one whole clade |
+| Folds | `--n_folds` | the number of clades |
+| Needs | nothing | a `strain,group` CSV |
+| Typical result | optimistic | harder, sometimes much harder |
+
+A model can score well on random folds by learning **lineage markers** rather
+than mechanism: if close relatives of a held-out phage are in the training set,
+recognising the lineage is enough. Clade-holdout removes that shortcut. On the
+255-phage E. coli receptor set, random folds scored well above PEQ-clade folds —
+the gap is the part of the random-fold score that was lineage recognition.
+
+Report random folds as the optimistic bound and clade folds as the honest one.
+Where they disagree, the disagreement *is* the finding.
+
+#### Building the groups
+
+Any phylogeny over your samples works. From a newick tree:
 
 ```bash
---group_metadata clades.csv --group_strain_column strain --group_column group
+# 1. see how K trades off against clade sizes
+python build_groups_from_tree.py \
+    --tree 95phages.fastme-tree.newick \
+    --samples prepared/mrsn321_fitness --scan
+
+# 2. pick a K and write the file
+python build_groups_from_tree.py \
+    --tree 95phages.fastme-tree.newick \
+    --samples prepared/mrsn321_fitness \
+    --n_groups 8 --out prepared/mrsn321_fitness/phylo_groups_k8.csv
 ```
 
-with a CSV of `strain,group`. Folds become leave-one-group-out and the fold count
-is the number of groups. Joint and independent use identical splits, so
-`diff` the two runs' `cv_splits.csv` to prove it.
+Patristic tip distances → hierarchical clustering → K clades, with clades below
+`--min_size` merged into their nearest neighbour (a one-member clade is a
+one-sample fold). `--scan` prints group counts and sizes across K:
+
+```
+K   after merging (min_size=3)
+ 6  6 groups, sizes [24, 12, 10, 9, 8, 6]
+ 8  8 groups, sizes [12, 12, 10, 9, 8, 8, 6, 4]
+10  10 groups, sizes [12, 10, 9, 8, 8, 6, 5, 4, 4, 3]
+```
+
+Pick a K where **no clade holds most of the data** and none is tiny. At K=2 the
+big fold trains on a third of the data and the small one trains on almost all of
+it — the folds are not comparable. K=8 above is balanced.
+
+If you have a phamClust PEQ similarity matrix instead of a tree,
+`scripts/peq_phylo_groups.py` cuts it at a similarity threshold and produces the
+same format.
+
+#### Running it
+
+```bash
+python submit_run.py --prepared_dir prepared/mrsn321_fitness \
+    --mode cv --strategy joint --task_type regression \
+    --group_metadata prepared/mrsn321_fitness/phylo_groups_k8.csv \
+    --output_dir <scratch>/mrsn321_phylo \
+    --account <your_project> --environment <env path>
+```
+
+`--n_folds` is **ignored** when `--group_metadata` is given; the fold count
+becomes the number of groups. Joint and independent runs use identical splits,
+so `diff` the two runs' `cv_splits.csv` to prove it.
+
+> **Any sample missing from the groups file is dropped from CV entirely** — not
+> held out, not used for modeling. The dataset silently shrinks and the metrics
+> describe a subset you did not choose. `build_groups_from_tree.py` refuses to
+> write a file that does not cover every sample, but if you build the CSV
+> yourself, check its row count against `phenotype.csv`.
+
+Expect some clades to be unscorable for sparse targets — a clade with no
+positives for a receptor gives that receptor nothing to be right about in that
+fold. That shows up as a reduced `n_samples_<target>`, not as an error.
 
 ### Running on a cluster
 
@@ -566,14 +635,16 @@ Every one of these has cost someone a run.
 12. **`--account` is not portable.** Allocations are per-project; an account
     copied from someone else's command will be rejected. There is deliberately
     no default.
-13. **`--prepared_dir` must be a path that exists on the compute node.** It is
+13. **A groups file that misses samples silently shrinks the dataset.** Genomes
+    absent from `--group_metadata` are neither held out nor modeled.
+14. **`--prepared_dir` must be a path that exists on the compute node.** It is
     written into the SLURM scripts verbatim. Transfer the prepared directory
     first and point at the remote copy.
-14. **`genophi multioutput-cv` cannot express every run.** The CLI subcommand
+15. **`genophi multioutput-cv` cannot express every run.** The CLI subcommand
     accepts neither `--min_features` nor `--group_metadata`, so it cannot do a
     small-n or a phylogenetic-fold run. `submit_run.py --executor local` calls
     the underlying functions directly and does not have that limitation.
-15. **A rare target can be all-one-value inside a fold**, which crashes
+16. **A rare target can be all-one-value inside a fold**, which crashes
     `MultiLogloss`. Handled by `drop_single_class_columns`, but it is why a
     target can vanish from some folds and why `n_samples_<target>` shrinks.
 

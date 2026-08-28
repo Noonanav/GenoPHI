@@ -148,7 +148,50 @@ Pass `--min_features 3` (already the default here) for datasets under ~150
 samples. GenoPHI's own default of 5 causes folds to produce **no model and no
 error**.
 
-For phylogenetic folds add `--group_metadata <csv> --group_column group`.
+### Fold scheme — offer both
+
+**Ask which the user wants, or offer clade folds if they have not considered
+them.** Random k-fold is the default but it is the optimistic one: a model can
+score well by recognising a held-out phage's lineage rather than its mechanism,
+because close relatives sit in the training set. Leave-one-clade-out removes
+that shortcut and is the honest number. On the 255-phage E. coli set the two
+differ substantially, and that gap is the part of the random score that was
+lineage recognition.
+
+The ideal is to run **both** and report them as an optimistic/honest pair; where
+they disagree, the disagreement is the result.
+
+Clade folds need a `strain,group` CSV. If the user has a newick tree over their
+samples:
+
+```bash
+python build_groups_from_tree.py --tree <tree.newick> \
+    --samples <prepared dir> --scan          # choose K from the printed sizes
+python build_groups_from_tree.py --tree <tree.newick> \
+    --samples <prepared dir> --n_groups <K> --out <groups.csv>
+```
+
+Choose K where no clade holds most of the samples and none is tiny — show the
+user the scan output and say which K you would pick and why. A phamClust PEQ
+similarity matrix is the alternative input (`scripts/peq_phylo_groups.py`).
+
+Then add to the CV command:
+
+```bash
+--group_metadata <groups.csv> --group_strain_column strain --group_column group
+```
+
+`--n_folds` is ignored with `--group_metadata`; the fold count becomes the
+number of groups. State that count before submitting.
+
+**Verify the groups file covers every sample.** Samples absent from it are
+dropped from CV entirely — neither held out nor modeled — so the metrics quietly
+describe a subset. `build_groups_from_tree.py` refuses to write an incomplete
+file; a hand-built CSV must be checked against `phenotype.csv` row count.
+
+Expect reduced `n_samples_<target>` under clade folds: a clade with no positives
+for a sparse target gives that target nothing to score in that fold. That is
+expected, not an error, and must be reported.
 
 ### Interpreting results
 
