@@ -72,6 +72,55 @@ If you have no allocation, ask the project PI to add you, or use
 """
 
 
+ENVIRONMENT_HELP = """
+--environment is required for --executor slurm and has no default: each job
+runs `conda activate <environment>`, and a wrong value fails the job in about
+two seconds with
+
+    EnvironmentNameNotFound: Could not find conda environment: ...
+    ModuleNotFoundError: No module named 'genophi'
+
+Environments created outside a default envs directory -- e.g. cloned onto
+scratch to dodge a home quota -- CANNOT be activated by name. Use the full path.
+
+    conda env list          # shows names and paths
+
+    --environment /global/scratch/users/<you>/conda_envs/genophi-mo
+
+Whichever you use, it must be the environment that has GenoPHI installed from a
+checkout of the multioutput-support branch.
+"""
+
+
+def check_environment(env):
+    """Warn (do not fail) if the named environment is not visible from here.
+
+    The submit host is usually the login node, which shares its conda config
+    with the compute nodes, so this catches the common typo before a few hundred
+    jobs fail two seconds in. It is advisory: a path we cannot see from here may
+    still resolve on the node.
+    """
+    if os.path.sep in env:
+        if not os.path.isdir(env):
+            print(f'WARNING: --environment path does not exist here: {env}')
+            print('         If it exists on the compute nodes, ignore this.\n')
+        return
+    try:
+        r = subprocess.run(['conda', 'env', 'list'], capture_output=True,
+                           text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if r.returncode != 0:
+        return
+    names = [ln.split()[0] for ln in r.stdout.splitlines()
+             if ln.strip() and not ln.startswith('#')]
+    if env not in names:
+        print(f"WARNING: conda environment '{env}' is not in `conda env list` here.")
+        print('         Environments outside a default envs dir cannot be')
+        print('         activated by name -- pass the full path instead.')
+        print(f'         Visible: {names[:8]}\n')
+
+
 def load_prepared(prepared_dir, skip_check):
     """Read prepare_inputs.py outputs; refuse inputs that did not validate.
 
@@ -410,8 +459,12 @@ def main():
                         'since allocations are per-project.')
     g.add_argument('--partition', default='lr7')
     g.add_argument('--qos', default='lr_normal')
-    g.add_argument('--environment', default='genophi-mo',
-                   help='Conda environment (name or full path) to activate in jobs')
+    g.add_argument('--environment', default=None,
+                   help='Conda environment to activate inside each job. REQUIRED '
+                        '-- no default. Use the FULL PATH if the environment does '
+                        'not live in a default envs directory (e.g. one built on '
+                        'scratch): `conda activate <name>` fails for those, and '
+                        'the job dies before importing genophi.')
     g.add_argument('--mem', type=int, default=120, help='Memory per job (GB)')
     g.add_argument('--time_table', default='8:00:00')
     g.add_argument('--time_train', default='24:00:00')
@@ -421,6 +474,10 @@ def main():
 
     if args.executor == 'slurm' and not args.account:
         sys.exit(ACCOUNT_HELP)
+    if args.executor == 'slurm' and not args.environment:
+        sys.exit(ENVIRONMENT_HELP)
+    if args.executor == 'slurm':
+        check_environment(args.environment)
 
     # --target_mode defaults to multilabel, which is a classification mode. For
     # regression the joint path needs multitarget (MultiRMSE); silently running
