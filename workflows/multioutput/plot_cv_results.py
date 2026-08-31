@@ -351,6 +351,119 @@ def scatter_panel(label, row, preds, targets, out, args):
     return [path]
 
 
+def profile_correlations(preds, targets, hit_threshold):
+    """Per-SAMPLE correlation between the predicted and true profile.
+
+    Every other metric here is per-target across samples: "how well is gene X
+    predicted across phages". The profile view is the transpose -- "for THIS
+    phage, how good is its whole predicted profile" -- which is the question
+    actually being asked when the goal is to predict profiles for unprofiled
+    genomes. A dataset can look mediocre per-gene and excellent per-profile.
+    """
+    from scipy.stats import pearsonr, spearmanr
+    cols = [t for t in targets if t in preds.columns
+            and f'Prediction_{t}' in preds.columns]
+    if len(cols) < 5:
+        return None
+    Y = preds[cols].apply(pd.to_numeric, errors='coerce').values
+    P = preds[[f'Prediction_{t}' for t in cols]].apply(pd.to_numeric,
+                                                       errors='coerce').values
+    sample_col = preds.columns[0]
+    rows = []
+    for i in range(len(preds)):
+        y, q = Y[i], P[i]
+        ok = ~np.isnan(y) & ~np.isnan(q)
+        if ok.sum() < 5 or np.std(y[ok]) == 0 or np.std(q[ok]) == 0:
+            continue
+        rows.append({'sample': str(preds[sample_col].iloc[i]),
+                     'pearson': pearsonr(y[ok], q[ok])[0],
+                     'spearman': spearmanr(y[ok], q[ok])[0],
+                     'n_hits': int((y[ok] > hit_threshold).sum())})
+    return pd.DataFrame(rows) if rows else None
+
+
+def plot_profiles(label, prof, preds, targets, out, args):
+    """Sorted per-sample profile correlation, split by whether the sample has hits.
+
+    A sample whose true profile is flat has nothing to correlate against, so its
+    low value is not a prediction failure. Splitting the two makes that legible
+    instead of letting the flat ones drag a single summary number.
+    """
+    metric = args.profile_metric
+    d = prof.sort_values(metric).reset_index(drop=True)
+    has = d.n_hits > 0
+    fig, ax = plt.subplots(figsize=(7.6, max(3.0, 0.16 * len(d) + 1.8)))
+    y = np.arange(len(d))
+    ax.scatter(d[metric][has], y[has.values], s=46, color=SERIES[0], zorder=3,
+               edgecolors=SURFACE, linewidths=1.2,
+               label=f'has >= 1 hit (n={int(has.sum())})')
+    ax.scatter(d[metric][~has], y[~has.values], s=46, color=SERIES[1], zorder=3,
+               edgecolors=SURFACE, linewidths=1.2,
+               label=f'no hits (n={int((~has).sum())})')
+    for grp, colr in [(has, SERIES[0]), (~has, SERIES[1])]:
+        if grp.sum():
+            med = float(d[metric][grp].median())
+            ax.axvline(med, color=colr, linewidth=1.5, linestyle=(0, (4, 3)),
+                       zorder=2)
+    ax.set_yticks(y)
+    ax.set_yticklabels(d['sample'], fontsize=7, color=INK_2)
+    style_axes(ax, f'{metric} (predicted vs true profile)', '',
+               f'{label} — per-sample profile correlation '
+               f'(dashed = group median)')
+    ax.grid(False, axis='y')
+    ax.grid(True, axis='x', color=GRID, linewidth=1, zorder=0)
+    ax.set_xlim(-1.02, 1.02)
+    leg = ax.legend(frameon=False, fontsize=8, loc='upper left')
+    for t in leg.get_texts():
+        t.set_color(INK_2)
+    fig.tight_layout()
+    path = os.path.join(out, f'{label}_profile_{metric}.png')
+    fig.savefig(path, dpi=200, facecolor=SURFACE)
+    plt.close(fig)
+
+    # Example profiles: best, median and worst among samples that HAVE hits --
+    # the ones where the profile is a real signal rather than flat noise.
+    wh = prof[prof.n_hits > 0].sort_values(metric, ascending=False)
+    cols = [t for t in targets if t in preds.columns
+            and f'Prediction_{t}' in preds.columns]
+    if len(wh) < 3 or not cols:
+        return [path]
+    picks = [('best', wh.iloc[0]), ('median', wh.iloc[len(wh) // 2]),
+             ('worst', wh.iloc[-1])]
+    sample_col = preds.columns[0]
+
+    fig, axes = plt.subplots(1, 3, figsize=(11.4, 3.9), squeeze=False)
+    for ax, (tag, rec) in zip(axes[0], picks):
+        m = preds[sample_col].astype(str) == rec['sample']
+        if not m.any():
+            ax.set_visible(False)
+            continue
+        yt = preds.loc[m, cols].apply(pd.to_numeric, errors='coerce').values[0]
+        yp = preds.loc[m, [f'Prediction_{t}' for t in cols]].apply(
+            pd.to_numeric, errors='coerce').values[0]
+        ok = ~np.isnan(yt) & ~np.isnan(yp)
+        lo = float(min(yt[ok].min(), yp[ok].min()))
+        hi = float(max(yt[ok].max(), yp[ok].max()))
+        pad = 0.05 * (hi - lo or 1)
+        ax.plot([lo - pad, hi + pad], [lo - pad, hi + pad], color=INK_MUTED,
+                linewidth=1.5, linestyle=(0, (4, 3)), zorder=2)
+        ax.scatter(yt[ok], yp[ok], s=34, color=SERIES[0], alpha=0.85, zorder=3,
+                   edgecolors=SURFACE, linewidths=1.0)
+        style_axes(ax, 'True', 'Predicted',
+                   f'{tag}: {rec["sample"]}\n{metric} {rec[metric]:.2f}, '
+                   f'{int(rec["n_hits"])} hits')
+        ax.title.set_fontsize(9)
+        ax.set_xlim(lo - pad, hi + pad)
+        ax.set_ylim(lo - pad, hi + pad)
+    fig.suptitle(f'{label} — example predicted profiles (one point = one target)',
+                 color=INK, fontsize=12, x=0.01, ha='left')
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    p2 = os.path.join(out, f'{label}_profile_examples.png')
+    fig.savefig(p2, dpi=200, facecolor=SURFACE)
+    plt.close(fig)
+    return [path, p2]
+
+
 def plot_regression(label, row, preds, out, args):
     targets = targets_for(row, 'detect_AUROC_')
     written = []
@@ -430,6 +543,26 @@ def plot_regression(label, row, preds, out, args):
         written.append(p)
 
     written += scatter_panel(label, row, preds, targets, out, args)
+
+    if preds is not None and not args.no_profiles:
+        prof = profile_correlations(
+            preds, targets_for(row, 'detect_AUROC_'),
+            args.hit_threshold if args.hit_threshold is not None
+            else args.responder_threshold)
+        if prof is not None:
+            has = prof.n_hits > 0
+            print(f'  profile correlation ({args.profile_metric}): median '
+                  f'{prof[args.profile_metric].median():.3f} over '
+                  f'{len(prof)} samples')
+            if has.any() and (~has).any():
+                print(f'     with >=1 hit (n={int(has.sum())}): '
+                      f'{prof[args.profile_metric][has].median():.3f}   '
+                      f'no hits (n={int((~has).sum())}): '
+                      f'{prof[args.profile_metric][~has].median():.3f}')
+            prof.to_csv(os.path.join(out, f'{label}_profile_correlations.csv'),
+                        index=False)
+            written += plot_profiles(
+                label, prof, preds, targets_for(row, 'detect_AUROC_'), out, args)
     return written
 
 
@@ -462,6 +595,12 @@ def main():
     ap.add_argument('--responder_threshold', type=float, default=4.0,
                     help='Regression: |value| above this counts as a genuine '
                          'strong responder')
+    ap.add_argument('--profile_metric', default='pearson',
+                    choices=['pearson', 'spearman'],
+                    help='Regression: correlation used for the per-sample '
+                         'profile view')
+    ap.add_argument('--no_profiles', action='store_true',
+                    help='Skip the per-sample profile-correlation panel')
     ap.add_argument('--include_r2', action='store_true',
                     help='Also plot R2 for regression runs. Off by default: on '
                          'zero-inflated fitness targets R2 understates the model '

@@ -493,6 +493,25 @@ mean detect_AUROC: 0.764 over all 12  ->  0.795 over 8 scorable
 Quote the scorable mean, and say how many targets it covers. Pass
 `--min_responders 0` to keep everything.
 
+Regression runs also get a **per-sample profile view**, which asks the transpose
+of every other metric here. The bars and curves ask "how well is gene X predicted
+across phages"; the profile panel asks "for THIS phage, how good is its whole
+predicted profile" — which is the actual question when the goal is to predict
+profiles for unprofiled genomes. A dataset can look mediocre per-gene and
+excellent per-profile:
+
+| | mean per-gene AUROC | median per-phage Pearson |
+|---|---|---|
+| MRSN321 | 0.866 | 0.893 |
+| PA14 | 0.914 | **0.961** |
+
+Samples are split by whether they have any hits, because a phage whose true
+profile is flat has nothing to correlate against — its low value is not a
+prediction failure. On PA14 the split is 0.978 (28 phages with hits) versus
+0.446 (9 without). `<label>_profile_correlations.csv` has the per-sample values,
+and `<label>_profile_examples.png` shows the best, median and worst profiles as
+scatters so genuine failures are visible individually.
+
 Regression runs also get a predicted-vs-true scatter for the six best-detected
 targets, as small multiples rather than an overlay. It shows what the summary
 numbers cannot: whether the model separates the strong responders or merely

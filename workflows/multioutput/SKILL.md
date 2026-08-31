@@ -244,6 +244,13 @@ python plot_cv_results.py --run <label>=<run dir> [--run ...] --out <figdir>
 - Targets with 0–1 genuine hits are **unmeasurable, not failures**, and they
   drag any mean that includes them. `--min_responders` excludes them; report the
   scorable mean and how many targets it covers.
+- **Also report the per-sample profile view.** Every other metric is per-target
+  across samples; the profile correlation is per-sample across targets, and that
+  is the question being asked when the goal is predicting profiles for new
+  genomes. Split it by whether a sample has any hits — a sample with a flat true
+  profile has nothing to correlate against, and its low value is not a failure.
+  Look at `<label>_profile_examples.png` for individual failures: a sample with
+  real hits and a poor correlation is a genuine miss worth naming.
 - Check how many *independent* phenotypes the targets represent (a quick PCA).
   If two PCs explain >90% of variance, per-target metrics are not independent
   results and you must say so — "32 targets above 0.95" may be one phenotype
