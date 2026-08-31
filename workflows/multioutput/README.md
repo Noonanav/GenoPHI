@@ -206,6 +206,14 @@ Two traps this step handles for you:
   case-insensitive *substring*: use a short stem like `yco` or `oli`, not a full
   name. Omit it to search all hosts.
 
+**The manifest is not the only source.** Projects often keep genomes it does not
+have. `--faa_source_dir <dir>` is consulted for any sample the manifest cannot
+resolve, matching `<sample>.{faa,fasta,fa,gbk}`; the manifest stays
+authoritative and the report says how many came from each source.
+`--manifest none` uses the directory alone. Check this before accepting a
+dropped sample — on the Pseudomonas set it rescued a phage that manifest-only
+resolution had silently dropped.
+
 Protein FASTAs are written by extracting CDS `/translation` records from each
 GenBank file, one `<sample>.faa` per sample. Re-running skips files that already
 exist; `--force` rebuilds them.
@@ -419,6 +427,13 @@ only if you intend to re-analyse folds individually.
 └── fold_1/ … fold_N/                         per-fold feature tables and models
 ```
 
+> **A CV run also writes in-sample metrics inside every fold.**
+> `fold_<n>/modeling/<target>/modeling_results/model_performance/roc_curve.png`
+> and its siblings come from bootstrap splits *within* that fold's training set —
+> samples that were all present during feature selection. They scroll past in the
+> log while the run is going, which makes them easy to mistake for results. Only
+> `cv_predictions.csv` and `cv_performance/` describe held-out performance.
+
 `model_performance_metrics.csv` has one row (`cv_pooled`) with per-target
 `AUC_<target>`, `AUPR_<target>`, `MCC_<target>`, `F1_<target>`,
 `n_samples_<target>`, plus aggregate `macro_f1`, `micro_f1`, `hamming_loss`,
@@ -426,6 +441,13 @@ only if you intend to re-analyse folds individually.
 
 **Read `n_samples_<target>` before you read anything else.** If it is below your
 sample count, some folds dropped that target and its metrics rest on a subset.
+
+**Choose shortlists by count, not by threshold.** Pooled predictions come from a
+different model per fold, each with its own confidence scale, so an absolute
+cutoff mixes scales even though the ranking survives. On a real run precision was
+flat at 0.62–0.69 across every threshold from 0.2 to 0.9 — but the top 10 by rank
+were 9/10 correct. "Give me 10 candidates" is well founded; "everything above
+0.8" is not.
 
 **Judge by MCC and AUPR, not accuracy.** With a target that is 10% positive,
 predicting all-negative scores 90% accuracy and is worthless; MCC ≈ 0 and AUPR
@@ -578,8 +600,37 @@ zero, a few strong responders — and that breaks the obvious metrics:
 - When building the matrix, low-confidence cells (e.g. TnSeq coverage below
   threshold) become **0**, not NaN.
 
-`--strong_top_frac` (default 0.2) sets what fraction counts as "strong" for the
-detection metrics.
+### The hit definition — check this before quoting any detection number
+
+The built-in `detect_*` metrics define "strong" **relatively**: the top
+`--strong_top_frac` (default 0.2) of samples by true value, **the same count for
+every target** regardless of how many hits that target actually has.
+
+If your lab has a real cutoff (e.g. fitness > 4), that proxy is wrong in both
+directions — it over-labels targets with few hits, penalising the model for
+correctly ranking non-hits low, and under-labels targets with many. On two real
+Pseudomonas datasets it understated the models substantially:
+
+| | reported (top 20%) | recomputed on hits > 4 |
+|---|---|---|
+| MRSN321 (n=69, 153 targets) | 0.799 | **0.866** |
+| PA14 (n=37, 73 targets) | 0.841 | **0.914** |
+
+`cv_predictions.csv` carries both truth and predictions, so this needs **no
+re-run and no package change**:
+
+```bash
+python plot_cv_results.py --run mrsn321=<run dir> --hit_threshold 4 --out figs/
+```
+
+It prints both numbers and uses the hit-based ones for every figure. Use
+`--hit_direction absolute` for `|y| > threshold` if your hits go both ways; for
+positive-selection scores `positive` is right.
+
+`--strong_top_frac` (on the submitters and the CLI) can approximate this at
+submit time by setting the fraction to the dataset's overall hit rate, but it is
+one global fraction and per-target hit counts vary widely, so it cannot be right
+for every target. Recomputing afterwards is exact.
 
 **Use `joint` for regression, not `independent`.** Fitness targets are usually
 many and highly correlated, and both facts point the same way: joint shares
@@ -696,7 +747,11 @@ Every one of these has cost someone a run.
     accepts neither `--min_features` nor `--group_metadata`, so it cannot do a
     small-n or a phylogenetic-fold run. `submit_run.py --executor local` calls
     the underlying functions directly and does not have that limitation.
-16. **A rare target can be all-one-value inside a fold**, which crashes
+16. **Detection metrics use a relative hit definition**, not your cutoff. See
+    *The hit definition* above — it understated two real datasets by 0.07.
+17. **Confidences are not calibrated across folds.** Rank, don't threshold.
+18. **In-sample metrics live inside a CV run too**, not just in final training.
+19. **A rare target can be all-one-value inside a fold**, which crashes
     `MultiLogloss`. Handled by `drop_single_class_columns`, but it is why a
     target can vanish from some folds and why `n_samples_<target>` shrinks.
 

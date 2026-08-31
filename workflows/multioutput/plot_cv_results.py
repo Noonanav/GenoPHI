@@ -103,6 +103,44 @@ def true_series(preds, t):
     return None
 
 
+def recompute_detection(preds, targets, threshold, direction='positive'):
+    """Detection metrics against an ABSOLUTE hit cutoff, from held-out truth.
+
+    GenoPHI's built-in detect_* metrics define 'strong' RELATIVELY -- the top
+    ``strong_top_frac`` of samples by true value, the same count for every target
+    regardless of how many hits that target actually has. When a lab has a real
+    hit cutoff (e.g. fitness > 4), that proxy is wrong in both directions: it
+    over-labels targets with few hits (penalising the model for correctly ranking
+    non-hits low) and under-labels targets with many.
+
+    Recomputing here needs no re-run and no package change: cv_predictions.csv
+    carries both the held-out truth and the predictions.
+    """
+    try:
+        from sklearn.metrics import roc_auc_score, average_precision_score
+    except ImportError:
+        return {}
+    out = {}
+    for t in targets:
+        y = true_series(preds, t)
+        yp = pd.to_numeric(preds.get(f'Prediction_{t}'), errors='coerce')
+        if y is None or yp is None:
+            continue
+        ok = y.notna() & yp.notna()
+        y, yp = y[ok].values, yp[ok].values
+        if direction == 'absolute':
+            hit, score = (np.abs(y) > threshold).astype(int), np.abs(yp)
+        else:
+            hit, score = (y > threshold).astype(int), yp
+        n_hit = int(hit.sum())
+        if n_hit < 2 or n_hit == len(hit):
+            continue
+        out[t] = {'auroc': float(roc_auc_score(hit, score)),
+                  'aupr': float(average_precision_score(hit, score)),
+                  'n_hits': n_hit, 'hit_rate': n_hit / len(hit)}
+    return out
+
+
 def responder_counts(preds, targets, threshold):
     """Genuine strong responders per target, from the held-out truth.
 
@@ -317,15 +355,40 @@ def plot_regression(label, row, preds, out, args):
     targets = targets_for(row, 'detect_AUROC_')
     written = []
 
-    counts = responder_counts(preds, targets, args.responder_threshold)
+    recomputed = {}
+    if args.hit_threshold is not None and preds is not None:
+        recomputed = recompute_detection(preds, targets, args.hit_threshold,
+                                         args.hit_direction)
+        if recomputed:
+            rep = [row.get(f'detect_AUROC_{t}', np.nan) for t in recomputed]
+            new = [v['auroc'] for v in recomputed.values()]
+            sym = '|y|' if args.hit_direction == 'absolute' else 'y'
+            print(f'  detection recomputed on hits = {sym} > '
+                  f'{args.hit_threshold:g} ({len(recomputed)} scorable targets)')
+            print(f'    mean AUROC: {np.nanmean(rep):.3f} as reported '
+                  f'(relative top fraction)  ->  {np.mean(new):.3f} on real hits')
+            # Overwrite so bars, scatter ordering and the table all agree.
+            for t, v in recomputed.items():
+                row[f'detect_AUROC_{t}'] = v['auroc']
+                row[f'detect_AUPR_{t}'] = v['aupr']
+            targets = [t for t in targets if t in recomputed]
+        else:
+            print('  (could not recompute hit-based detection; '
+                  'showing reported metrics)')
+
+    counts = ({t: v['n_hits'] for t, v in recomputed.items()} if recomputed
+              else responder_counts(preds, targets, args.responder_threshold))
     if counts and args.min_responders > 0:
         keep = [t for t in targets if counts.get(t, 0) >= args.min_responders]
         dropped = len(targets) - len(keep)
         if dropped:
+            cut = (args.hit_threshold if recomputed else args.responder_threshold)
+            why = ('too few hits for a stable estimate' if recomputed else
+                   'nothing real to detect, so they are scored against an '
+                   'arbitrary top fraction and sit near chance')
             print(f'  {dropped} of {len(targets)} target(s) have <'
-                  f'{args.min_responders} responders at |value|>'
-                  f'{args.responder_threshold} and are excluded: they are scored '
-                  'against an arbitrary top fraction and sit near chance')
+                  f'{args.min_responders} hits at cutoff {cut:g} and are '
+                  f'excluded: {why}')
             vals = [row.get(f'detect_AUROC_{t}', np.nan) for t in targets]
             kept = [row.get(f'detect_AUROC_{t}', np.nan) for t in keep]
             print(f'  mean detect_AUROC: {np.nanmean(vals):.3f} over all '
@@ -335,8 +398,13 @@ def plot_regression(label, row, preds, out, args):
     if not targets:
         print('  no scorable targets; nothing plotted')
         return []
-    panels = [('detect_AUROC', 0.5, 'chance', 'Strong-responder rank-AUROC'),
-              ('detect_AUPR', None, '', 'Strong-responder AUPR')]
+    if recomputed:
+        sym = '|y|' if args.hit_direction == 'absolute' else 'y'
+        what = f'hits ({sym} > {args.hit_threshold:g})'
+    else:
+        what = 'strong responders (top fraction)'
+    panels = [('detect_AUROC', 0.5, 'chance', f'rank-AUROC, {what}'),
+              ('detect_AUPR', None, '', f'AUPR, {what}')]
     if args.include_r2:
         panels.append(('R2', 0.0, 'no skill', 'R² (understates zero-inflated targets)'))
 
@@ -375,6 +443,17 @@ def main():
     ap.add_argument('--out', required=True, help='Output directory for figures')
     ap.add_argument('--top_n', type=int, default=40,
                     help='Regression: plot only the top N targets (0 = all)')
+    ap.add_argument('--hit_threshold', type=float, default=None,
+                    help='Regression: recompute detection metrics against this '
+                         'ABSOLUTE hit cutoff (e.g. 4) instead of the relative '
+                         'top-fraction the pipeline used. Set this to your lab '
+                         "hit definition -- the pipeline's relative proxy labels "
+                         'the same number of samples strong for every target '
+                         'regardless of how many hits it actually has.')
+    ap.add_argument('--hit_direction', default='positive',
+                    choices=['positive', 'absolute'],
+                    help="'positive' counts y > threshold (right for positive-"
+                         "selection scores); 'absolute' counts |y| > threshold")
     ap.add_argument('--min_responders', type=int, default=3,
                     help='Regression: exclude targets with fewer than this many '
                          'genuine strong responders. They are scored against an '
