@@ -457,6 +457,25 @@ the legend. Regression runs get strong-responder detection bars; **R² is omitte
 unless you pass `--include_r2`**, because on zero-inflated targets it understates
 the model and misleads as a headline.
 
+Regression bars exclude targets with fewer than `--min_responders` (default 3)
+genuine strong responders — values above `--responder_threshold` (default 4).
+Those targets have nothing real to detect, but the detection metric defines
+"strong" as the top fraction *relatively*, so they are still scored, land near
+chance, and drag any mean that includes them. The script prints both means:
+
+```
+4 of 12 target(s) have <3 responders at |value|>4.0 and are excluded
+mean detect_AUROC: 0.764 over all 12  ->  0.795 over 8 scorable
+```
+
+Quote the scorable mean, and say how many targets it covers. Pass
+`--min_responders 0` to keep everything.
+
+Regression runs also get a predicted-vs-true scatter for the six best-detected
+targets, as small multiples rather than an overlay. It shows what the summary
+numbers cannot: whether the model separates the strong responders or merely
+tracks the near-zero bulk.
+
 `n_samples` is always shown — in the subtitle when it is the same for every
 target, per-row when it is not, because a target scored on fewer samples is not
 comparable to one scored on all of them.

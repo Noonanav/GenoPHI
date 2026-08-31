@@ -95,6 +95,31 @@ def detect_task(row):
     sys.exit('ERROR: metrics file has neither AUC_* nor detect_AUROC_* columns.')
 
 
+def true_series(preds, t):
+    """Held-out truth for one target. Writers differ on the column name."""
+    for col in (f'True_{t}', t):
+        if preds is not None and col in preds.columns:
+            return pd.to_numeric(preds[col], errors='coerce')
+    return None
+
+
+def responder_counts(preds, targets, threshold):
+    """Genuine strong responders per target, from the held-out truth.
+
+    The detection metrics define 'strong' RELATIVELY -- the top fraction by true
+    value -- so every target gets a score, including ones where nothing actually
+    happens. Those land near chance and drag any mean that includes them. This
+    counts responders on an ABSOLUTE threshold so unscorable targets can be
+    separated out.
+    """
+    out = {}
+    for t in targets:
+        y = true_series(preds, t)
+        if y is not None:
+            out[t] = int((y.abs() > threshold).sum())
+    return out
+
+
 def base_rates(preds, targets, sample_col='phage'):
     """Positive fraction per target -- the AUPR a random ranker would achieve."""
     out = {}
@@ -238,9 +263,78 @@ def plot_classification(label, row, preds, out, args):
     return written
 
 
+def scatter_panel(label, row, preds, targets, out, args):
+    """Predicted vs true for the best-detected targets, as small multiples.
+
+    Past a handful of series colour cannot carry identity, so these are facets,
+    not an overlay. They show what the summary metrics cannot: whether the model
+    is separating the strong responders or just tracking the near-zero bulk.
+    """
+    scored = [(t, row.get(f'detect_AUROC_{t}', np.nan)) for t in targets]
+    scored = [(t, v) for t, v in scored if pd.notna(v)]
+    if not scored or preds is None:
+        return []
+    scored.sort(key=lambda kv: kv[1], reverse=True)
+    picks = [t for t, _ in scored[:6]]
+
+    ncol = 3
+    nrow = int(np.ceil(len(picks) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(3.4 * ncol, 3.2 * nrow),
+                             squeeze=False)
+    for ax in axes.flat:
+        ax.set_visible(False)
+    for i, t in enumerate(picks):
+        ax = axes[i // ncol][i % ncol]
+        ax.set_visible(True)
+        y = true_series(preds, t)
+        p = pd.to_numeric(preds.get(f'Prediction_{t}'), errors='coerce')
+        if y is None or p is None:
+            continue
+        d = pd.DataFrame({'y': y, 'p': p}).dropna()
+        lo = float(min(d.y.min(), d.p.min()))
+        hi = float(max(d.y.max(), d.p.max()))
+        pad = 0.05 * (hi - lo or 1)
+        ax.plot([lo - pad, hi + pad], [lo - pad, hi + pad], color=INK_MUTED,
+                linewidth=1.5, linestyle=(0, (4, 3)), zorder=2)
+        # >=8px markers with a surface ring so overlapping points stay countable
+        ax.scatter(d.y, d.p, s=42, color=SERIES[0], alpha=0.85, zorder=3,
+                   edgecolors=SURFACE, linewidths=1.2)
+        style_axes(ax, 'True', 'Predicted',
+                   f'{t[:28]}\nrank-AUROC {row[f"detect_AUROC_{t}"]:.2f}')
+        ax.title.set_fontsize(9)
+        ax.set_xlim(lo - pad, hi + pad)
+        ax.set_ylim(lo - pad, hi + pad)
+    fig.suptitle(f'{label} — held-out predicted vs true, best-detected targets',
+                 color=INK, fontsize=12, x=0.01, ha='left')
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    path = os.path.join(out, f'{label}_scatter.png')
+    fig.savefig(path, dpi=200, facecolor=SURFACE)
+    plt.close(fig)
+    return [path]
+
+
 def plot_regression(label, row, preds, out, args):
     targets = targets_for(row, 'detect_AUROC_')
     written = []
+
+    counts = responder_counts(preds, targets, args.responder_threshold)
+    if counts and args.min_responders > 0:
+        keep = [t for t in targets if counts.get(t, 0) >= args.min_responders]
+        dropped = len(targets) - len(keep)
+        if dropped:
+            print(f'  {dropped} of {len(targets)} target(s) have <'
+                  f'{args.min_responders} responders at |value|>'
+                  f'{args.responder_threshold} and are excluded: they are scored '
+                  'against an arbitrary top fraction and sit near chance')
+            vals = [row.get(f'detect_AUROC_{t}', np.nan) for t in targets]
+            kept = [row.get(f'detect_AUROC_{t}', np.nan) for t in keep]
+            print(f'  mean detect_AUROC: {np.nanmean(vals):.3f} over all '
+                  f'{len(targets)}  ->  {np.nanmean(kept):.3f} over {len(keep)} '
+                  'scorable')
+        targets = keep
+    if not targets:
+        print('  no scorable targets; nothing plotted')
+        return []
     panels = [('detect_AUROC', 0.5, 'chance', 'Strong-responder rank-AUROC'),
               ('detect_AUPR', None, '', 'Strong-responder AUPR')]
     if args.include_r2:
@@ -266,6 +360,8 @@ def plot_regression(label, row, preds, out, args):
         fig.savefig(p, dpi=200, facecolor=SURFACE)
         plt.close(fig)
         written.append(p)
+
+    written += scatter_panel(label, row, preds, targets, out, args)
     return written
 
 
@@ -279,6 +375,14 @@ def main():
     ap.add_argument('--out', required=True, help='Output directory for figures')
     ap.add_argument('--top_n', type=int, default=40,
                     help='Regression: plot only the top N targets (0 = all)')
+    ap.add_argument('--min_responders', type=int, default=3,
+                    help='Regression: exclude targets with fewer than this many '
+                         'genuine strong responders. They are scored against an '
+                         'arbitrary top fraction and sit near chance, dragging '
+                         'any mean that includes them. 0 keeps all.')
+    ap.add_argument('--responder_threshold', type=float, default=4.0,
+                    help='Regression: |value| above this counts as a genuine '
+                         'strong responder')
     ap.add_argument('--include_r2', action='store_true',
                     help='Also plot R2 for regression runs. Off by default: on '
                          'zero-inflated fitness targets R2 understates the model '
