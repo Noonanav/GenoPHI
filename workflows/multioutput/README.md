@@ -493,6 +493,19 @@ mean detect_AUROC: 0.764 over all 12  ->  0.795 over 8 scorable
 Quote the scorable mean, and say how many targets it covers. Pass
 `--min_responders 0` to keep everything.
 
+`<label>_pooled.png` puts **every (sample, target) prediction in one panel** —
+the view that averages over neither axis. Hits are marked so the minority that
+matters is not buried in the zero-inflated bulk. Above `--pooled_max_points`
+(4000) it switches from a scatter to a hexbin density on a single-hue ramp,
+because thousands of overlapping marks are a blob, not a chart;
+`--pooled_style` forces either.
+
+Read it for **shape**, not for its r. The pooled r mixes between-target and
+within-target variation and will look worse than the per-profile numbers
+(MRSN321 r=0.74 pooled vs 0.89 median per-phage) — what it shows that the
+summaries cannot is where the model fails: a horizontal band of hits predicted
+near zero is a systematic miss, not noise.
+
 Regression runs also get a **per-sample profile view**, which asks the transpose
 of every other metric here. The bars and curves ask "how well is gene X predicted
 across phages"; the profile panel asks "for THIS phage, how good is its whole

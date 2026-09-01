@@ -244,6 +244,11 @@ python plot_cv_results.py --run <label>=<run dir> [--run ...] --out <figdir>
 - Targets with 0–1 genuine hits are **unmeasurable, not failures**, and they
   drag any mean that includes them. `--min_responders` excludes them; report the
   scorable mean and how many targets it covers.
+- **Look at `<label>_pooled.png`** (all predictions in one panel) for failure
+  *shape* before quoting anything. Its r mixes between- and within-target
+  variation, so it reads lower than the per-profile numbers and is not the
+  headline — but a horizontal band of hits predicted near zero is a systematic
+  miss that no summary metric names.
 - **Also report the per-sample profile view.** Every other metric is per-target
   across samples; the profile correlation is per-sample across targets, and that
   is the question being asked when the goal is predicting profiles for new

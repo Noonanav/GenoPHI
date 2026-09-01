@@ -43,6 +43,13 @@ SERIES = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100',
           '#e87ba4', '#008300', '#4a3aa7', '#e34948']
 MAX_SERIES = 8
 
+# Sequential single hue, light -> dark (documented ramp steps 100..700). Used
+# for density, where the lightest step means "near zero" and may recede to the
+# surface. Never a rainbow.
+SEQ = ['#cde2fb', '#b7d3f6', '#9ec5f4', '#86b6ef', '#6da7ec', '#5598e7',
+       '#3987e5', '#2a78d6', '#256abf', '#1c5cab', '#184f95', '#104281',
+       '#0d366b']
+
 SURFACE = '#fcfcfb'
 INK = '#0b0b0b'
 INK_2 = '#52514e'
@@ -464,6 +471,88 @@ def plot_profiles(label, prof, preds, targets, out, args):
     return [path, p2]
 
 
+def pooled_panel(label, preds, targets, out, args):
+    """Every (sample, target) prediction in one panel.
+
+    The per-target and per-sample views each average over one axis; this averages
+    over neither. With thousands of points a scatter is a solid blob, so past
+    --pooled_max_points it switches to a hexbin density on a single-hue ramp --
+    the honest form for overlapping marks.
+    """
+    from scipy.stats import pearsonr, spearmanr
+    cols = [t for t in targets if t in preds.columns
+            and f'Prediction_{t}' in preds.columns]
+    if not cols:
+        return []
+    Y = preds[cols].apply(pd.to_numeric, errors='coerce').values.ravel()
+    P = preds[[f'Prediction_{t}' for t in cols]].apply(
+        pd.to_numeric, errors='coerce').values.ravel()
+    ok = ~np.isnan(Y) & ~np.isnan(P)
+    Y, P = Y[ok], P[ok]
+    if len(Y) < 10:
+        return []
+
+    cut = args.hit_threshold if args.hit_threshold is not None else \
+        args.responder_threshold
+    hit = Y > cut
+    r = pearsonr(Y, P)[0]
+    rho = spearmanr(Y, P)[0]
+
+    style = args.pooled_style
+    if style == 'auto':
+        style = 'density' if len(Y) > args.pooled_max_points else 'scatter'
+
+    lo = float(min(Y.min(), P.min()))
+    hi = float(max(Y.max(), P.max()))
+    pad = 0.04 * (hi - lo or 1)
+    fig, ax = plt.subplots(figsize=(6.2, 5.8))
+
+    if style == 'density':
+        from matplotlib.colors import LinearSegmentedColormap, LogNorm
+        cmap = LinearSegmentedColormap.from_list('seq', SEQ)
+        hb = ax.hexbin(Y, P, gridsize=48, cmap=cmap, norm=LogNorm(),
+                       mincnt=1, linewidths=0, zorder=3)
+        cb = fig.colorbar(hb, ax=ax, shrink=0.82, pad=0.02)
+        cb.set_label('points per bin (log)', color=INK_2, fontsize=9)
+        cb.ax.tick_params(colors=INK_2, labelsize=8, length=0)
+        cb.outline.set_visible(False)
+        # Hits are the minority and the point of the exercise -- outline where
+        # they sit so the density does not bury them.
+        ax.scatter(Y[hit], P[hit], s=10, facecolors='none',
+                   edgecolors=SERIES[1], linewidths=0.6, alpha=0.55, zorder=4,
+                   label=f'hit (y > {cut:g}), n={int(hit.sum())}')
+        leg = ax.legend(frameon=False, fontsize=8, loc='upper left')
+        for t in leg.get_texts():
+            t.set_color(INK_2)
+    else:
+        ax.scatter(Y[~hit], P[~hit], s=14, color=SERIES[0], alpha=0.45,
+                   linewidths=0, zorder=3,
+                   label=f'not a hit (n={int((~hit).sum())})')
+        ax.scatter(Y[hit], P[hit], s=22, color=SERIES[1], alpha=0.8,
+                   linewidths=0, zorder=4,
+                   label=f'hit (y > {cut:g}), n={int(hit.sum())}')
+        leg = ax.legend(frameon=False, fontsize=8, loc='upper left')
+        for t in leg.get_texts():
+            t.set_color(INK_2)
+
+    ax.plot([lo - pad, hi + pad], [lo - pad, hi + pad], color=INK_MUTED,
+            linewidth=1.5, linestyle=(0, (4, 3)), zorder=5)
+    style_axes(ax, 'True', 'Predicted',
+               f'{label} — all held-out predictions\n'
+               f'{len(Y):,} points ({len(preds)} samples x {len(cols)} targets), '
+               f'r={r:.2f}, rho={rho:.2f}')
+    ax.title.set_fontsize(11)
+    ax.set_xlim(lo - pad, hi + pad)
+    ax.set_ylim(lo - pad, hi + pad)
+    fig.tight_layout()
+    path = os.path.join(out, f'{label}_pooled.png')
+    fig.savefig(path, dpi=200, facecolor=SURFACE)
+    plt.close(fig)
+    print(f'  pooled: {len(Y):,} predictions, r={r:.3f}, rho={rho:.3f} '
+          f'({style})')
+    return [path]
+
+
 def plot_regression(label, row, preds, out, args):
     targets = targets_for(row, 'detect_AUROC_')
     written = []
@@ -544,6 +633,10 @@ def plot_regression(label, row, preds, out, args):
 
     written += scatter_panel(label, row, preds, targets, out, args)
 
+    if preds is not None:
+        written += pooled_panel(label, preds,
+                                targets_for(row, 'detect_AUROC_'), out, args)
+
     if preds is not None and not args.no_profiles:
         prof = profile_correlations(
             preds, targets_for(row, 'detect_AUROC_'),
@@ -595,6 +688,12 @@ def main():
     ap.add_argument('--responder_threshold', type=float, default=4.0,
                     help='Regression: |value| above this counts as a genuine '
                          'strong responder')
+    ap.add_argument('--pooled_style', default='auto',
+                    choices=['auto', 'scatter', 'density'],
+                    help='Pooled all-predictions panel: scatter, hexbin density, '
+                         'or auto by point count')
+    ap.add_argument('--pooled_max_points', type=int, default=4000,
+                    help='Above this many points, auto switches to density')
     ap.add_argument('--profile_metric', default='pearson',
                     choices=['pearson', 'spearman'],
                     help='Regression: correlation used for the per-sample '
