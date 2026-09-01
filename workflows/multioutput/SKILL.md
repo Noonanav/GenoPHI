@@ -8,7 +8,19 @@ description: Run the GenoPHI multi-output workflow end to end — predict severa
 Walk the user through: **reshape → prepare → cross-validate → train → plot**.
 Human documentation is `README.md` beside this file.
 
-Scripts in `<repo>/workflows/multioutput/`:
+**Where this lives.** The scripts are in the same directory as this file, in a
+checkout of the GenoPHI repo on branch `multioutput-support`. On this system
+that worktree is:
+
+```
+/auto/sahara/namib/home/anoonan/BRaVE/machine_learning/genophi-multioutput
+```
+
+with the primary checkout (`.../genophi`, branch `nested-cv`) beside it — that
+one does **not** have the multi-output code. If neither path exists, ask; do not
+guess.
+
+Scripts in `<worktree>/workflows/multioutput/`:
 
 | Script | Step |
 |---|---|
@@ -35,7 +47,7 @@ Scripts in `<repo>/workflows/multioutput/`:
    and both have failure modes that look like something else.
 6. **Output to cluster scratch, never `$HOME`.**
 
-## Step 0 — verify the environment
+## Before you start — verify the environment
 
 ```bash
 python -c "import genophi; print(genophi.__file__)"
@@ -51,7 +63,7 @@ install rather than a wrong branch.
 **`PYTHONPATH` does not fix this** — editable installs register an import finder
 that outranks it. Never suggest it. The fix is activating the right environment.
 
-## Step 1 — reshape, if needed
+## Step 0 — reshape, if needed
 
 GenoPHI needs **one row per genome, one column per target**. RB-TnSeq and CRISPRi
 exports are usually the transpose, with media-control columns like `LB`.
@@ -71,7 +83,7 @@ confident effect"), `--top_n_targets N --top_by max` to reduce target count (use
 sanitisation, on by default because independent modeling turns each target name
 into a directory name.
 
-## Step 2 — prepare inputs
+## Step 1 — prepare inputs
 
 ```bash
 python prepare_inputs.py --phenotype_table <table.csv> --sample_column <id col> \
@@ -103,7 +115,7 @@ Flag guidance:
 - Use the live `manifest.tsv`; the timestamped siblings are older backups.
 - Regression targets must be dense — missing values are an error.
 
-## Step 3 — cross-validation
+## Step 2 — cross-validation (the numbers you report)
 
 ### Choose an executor
 
@@ -190,6 +202,34 @@ Distinguish two failures:
 Recovery is always: resubmit the same command into the **same** `--output_dir`.
 Completed cells skip. Never start a fresh directory.
 
+## Step 3 — final model training (what you deploy)
+
+**Only after CV shows real signal.** If CV was at chance, say so and recommend
+against deploying; proceed only if the user still wants the model.
+
+```bash
+python submit_run.py --prepared_dir <prepared dir> --mode final \
+    --strategy independent --output_dir <scratch>/<name>_final \
+    --account <allocation> --environment <env>
+
+# or locally -- one fit per target, far cheaper than CV, often practical
+# even when CV was not
+python submit_run.py --prepared_dir <prepared dir> --mode final \
+    --strategy independent --executor local --output_dir <dir>_final
+```
+
+Trains on **all** samples; models land in
+`<output_dir>/<target>/modeling_results/cutoff_<n>/run_*/` with
+`independent_summary.csv`.
+
+**Its metrics are in-sample — never report them.** They will look excellent even
+when CV showed chance.
+
+**Clustering must match between step 2 and step 3**, or the deployed model is not
+the one you measured. `submit_run.py` passes `--no-clustering` in both modes;
+`genophi kmer-workflow` called by hand defaults it ON. If the user enables
+`--use_clustering`, enable it in both.
+
 ## Two kinds of numbers
 
 A CV run writes seductive in-sample metrics inside every fold:
@@ -272,7 +312,7 @@ python plot_cv_results.py --run <label>=<run dir> [--run ...] --out <figdir>
 
 | Signature | Meaning | Action |
 |---|---|---|
-| `invalid choice: 'multioutput-cv'` | wrong branch or env | re-check step 0 |
+| `invalid choice: 'multioutput-cv'` | wrong branch or env | re-check the environment |
 | `EnvironmentNameNotFound` then `No module named 'genophi'` | env not activatable by name | use the full path |
 | `Invalid account` / `Invalid qos` | wrong allocation | ask the user; never guess |
 | `No feature tables to model` | `min_features` too high | `--min_features 3` |
