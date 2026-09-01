@@ -493,6 +493,19 @@ mean detect_AUROC: 0.764 over all 12  ->  0.795 over 8 scorable
 Quote the scorable mean, and say how many targets it covers. Pass
 `--min_responders 0` to keep everything.
 
+Regression runs get **pooled ROC and PR curves** (`<label>_hit_roc.png`,
+`<label>_hit_pr.png`) computed over every (sample, target) pair with hits as the
+positive class — the curves behind the `detect_*` summaries. The PR curve is the
+one to read before choosing an operating point, and it is direct-labelled with
+the **predicted-value** thresholds that produce each point (`--mark_thresholds`).
+
+That labelling matters because **the useful predicted threshold is not the
+biological cutoff.** Ensemble averaging shrinks extreme predictions toward zero,
+so a real hit at true 7.8 may be predicted 4.8. Applying `>4` to predictions
+therefore discards hits by construction. `<label>_operating_points.csv`
+tabulates precision/recall/F1 across thresholds so you can pick deliberately;
+quote recall only alongside its precision and threshold.
+
 `<label>_pooled.png` puts **every (sample, target) prediction in one panel** —
 the view that averages over neither axis. Hits are marked so the minority that
 matters is not buried in the zero-inflated bulk. Above `--pooled_max_points`

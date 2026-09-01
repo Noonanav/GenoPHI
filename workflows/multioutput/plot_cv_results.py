@@ -553,6 +553,105 @@ def pooled_panel(label, preds, targets, out, args):
     return [path]
 
 
+def hit_curves(label, preds, targets, out, args):
+    """Pooled ROC and PR for regression, treating hits as the positive class.
+
+    Regression runs summarise detection as detect_AUROC / detect_AUPR per target;
+    these are the curves behind those numbers, pooled over every (sample, target)
+    pair. The PR curve is the one to read before choosing an operating point --
+    predictions are shrunk toward zero by ensemble averaging, so the threshold
+    that recovers hits is NOT the biological cutoff used to define them.
+    """
+    from sklearn.metrics import (roc_curve, precision_recall_curve,
+                                 roc_auc_score, average_precision_score)
+    cols = [t for t in targets if t in preds.columns
+            and f'Prediction_{t}' in preds.columns]
+    if not cols:
+        return []
+    Y = preds[cols].apply(pd.to_numeric, errors='coerce').values.ravel()
+    P = preds[[f'Prediction_{t}' for t in cols]].apply(
+        pd.to_numeric, errors='coerce').values.ravel()
+    ok = ~np.isnan(Y) & ~np.isnan(P)
+    Y, P = Y[ok], P[ok]
+    cut = args.hit_threshold if args.hit_threshold is not None else \
+        args.responder_threshold
+    hit = (Y > cut).astype(int)
+    if hit.sum() < 2 or hit.sum() == len(hit):
+        return []
+    auc = roc_auc_score(hit, P)
+    ap = average_precision_score(hit, P)
+    rate = hit.mean()
+    written = []
+
+    fig, ax = plt.subplots(figsize=(5.4, 5))
+    fpr, tpr, _ = roc_curve(hit, P)
+    ax.plot(fpr, tpr, color=SERIES[0], linewidth=2, zorder=3)
+    ax.plot([0, 1], [0, 1], color=INK_MUTED, linewidth=1.5,
+            linestyle=(0, (4, 3)), zorder=2)
+    style_axes(ax, 'False positive rate', 'True positive rate',
+               f'{label} — pooled ROC, hits (y > {cut:g})\n'
+               f'AUROC {auc:.3f}, {int(hit.sum()):,} hits of {len(hit):,}')
+    ax.title.set_fontsize(11)
+    ax.set_xlim(-0.02, 1.02); ax.set_ylim(-0.02, 1.02)
+    fig.tight_layout()
+    pth = os.path.join(out, f'{label}_hit_roc.png')
+    fig.savefig(pth, dpi=200, facecolor=SURFACE); plt.close(fig)
+    written.append(pth)
+
+    fig, ax = plt.subplots(figsize=(5.8, 5.4))
+    prec, rec, thr = precision_recall_curve(hit, P)
+    ax.plot(rec, prec, color=SERIES[0], linewidth=2, zorder=3)
+    ax.axhline(rate, color=INK_MUTED, linewidth=1.5, linestyle=(0, (4, 3)),
+               zorder=2)
+    ax.text(0.02, rate, f'  base rate {rate:.2f}', color=INK_MUTED, fontsize=8,
+            va='bottom')
+    # Direct-label a few operating points: the curve alone does not say which
+    # predicted value produces them, and the useful threshold is not the cutoff
+    # that defined the hits.
+    for want in args.mark_thresholds:
+        i = int(np.searchsorted(thr, want))
+        if 0 <= i < len(prec) - 1:
+            ax.scatter([rec[i]], [prec[i]], s=52, color=SERIES[1], zorder=5,
+                       edgecolors=SURFACE, linewidths=1.2)
+            ax.annotate(f'>{want:g}', (rec[i], prec[i]),
+                        textcoords='offset points', xytext=(7, -3),
+                        fontsize=8, color=INK_2)
+    style_axes(ax, 'Recall', 'Precision',
+               f'{label} — pooled PR, hits (y > {cut:g})\n'
+               f'AUPR {ap:.3f} vs base {rate:.3f} ({ap / rate:.1f}x)\n'
+               'labels = predicted-value threshold')
+    ax.title.set_fontsize(11)
+    ax.set_xlim(-0.02, 1.02); ax.set_ylim(-0.02, 1.02)
+    fig.tight_layout()
+    pth = os.path.join(out, f'{label}_hit_pr.png')
+    fig.savefig(pth, dpi=200, facecolor=SURFACE); plt.close(fig)
+    written.append(pth)
+
+    # The operating-point table the curves are read against.
+    rows = []
+    for th in sorted(set(list(args.mark_thresholds) + [0.5, 1, 2, 3, 4, 5, 6])):
+        c = P > th
+        TP = int((c & (hit == 1)).sum()); FP = int((c & (hit == 0)).sum())
+        FN = int((~c & (hit == 1)).sum())
+        if TP == 0:
+            continue
+        pr_, rc_ = TP / (TP + FP), TP / (TP + FN)
+        rows.append({'predicted_gt': th, 'called': TP + FP, 'TP': TP, 'FP': FP,
+                     'precision': round(pr_, 4), 'recall': round(rc_, 4),
+                     'F1': round(2 * pr_ * rc_ / (pr_ + rc_), 4)})
+    if rows:
+        t = pd.DataFrame(rows)
+        tp = os.path.join(out, f'{label}_operating_points.csv')
+        t.to_csv(tp, index=False)
+        best = t.loc[t.F1.idxmax()]
+        print(f'  pooled hit detection: AUROC {auc:.3f}, AUPR {ap:.3f} '
+              f'(base {rate:.3f}, {ap / rate:.1f}x)')
+        print(f'    best F1 at predicted > {best.predicted_gt:g}: '
+              f'precision {best.precision:.3f}, recall {best.recall:.3f}')
+        written.append(tp)
+    return written
+
+
 def plot_regression(label, row, preds, out, args):
     targets = targets_for(row, 'detect_AUROC_')
     written = []
@@ -634,6 +733,8 @@ def plot_regression(label, row, preds, out, args):
     written += scatter_panel(label, row, preds, targets, out, args)
 
     if preds is not None:
+        written += hit_curves(label, preds,
+                              targets_for(row, 'detect_AUROC_'), out, args)
         written += pooled_panel(label, preds,
                                 targets_for(row, 'detect_AUROC_'), out, args)
 
@@ -688,6 +789,10 @@ def main():
     ap.add_argument('--responder_threshold', type=float, default=4.0,
                     help='Regression: |value| above this counts as a genuine '
                          'strong responder')
+    ap.add_argument('--mark_thresholds', type=float, nargs='*',
+                    default=[2.0, 3.0, 4.0, 5.0],
+                    help='Predicted values to mark on the PR curve and tabulate '
+                         'as operating points')
     ap.add_argument('--pooled_style', default='auto',
                     choices=['auto', 'scatter', 'density'],
                     help='Pooled all-predictions panel: scatter, hexbin density, '

@@ -244,6 +244,13 @@ python plot_cv_results.py --run <label>=<run dir> [--run ...] --out <figdir>
 - Targets with 0–1 genuine hits are **unmeasurable, not failures**, and they
   drag any mean that includes them. `--min_responders` excludes them; report the
   scorable mean and how many targets it covers.
+- **Read `<label>_hit_pr.png` before quoting precision or recall**, and pick the
+  operating point from `<label>_operating_points.csv`. Ensemble averaging shrinks
+  predictions toward zero, so the predicted threshold that recovers hits is NOT
+  the biological cutoff that defined them — on one dataset real hits at true ~7.8
+  were predicted ~4.8, so calling `predicted > 4` discarded them by construction
+  and recall only reached 0.59; at `> 2.5` it was 0.75. Always report recall with
+  its precision and threshold.
 - **Look at `<label>_pooled.png`** (all predictions in one panel) for failure
   *shape* before quoting anything. Its r mixes between- and within-target
   variation, so it reads lower than the per-profile numbers and is not the
