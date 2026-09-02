@@ -718,27 +718,40 @@ def heatmap_panels(label, preds, targets, out, args):
         'div', DIV_NEG + [DIV_MID] + DIV_POS)
     norm = TwoSlopeNorm(vmin=vmin, vcenter=0.0, vmax=vmax)
 
-    h = max(3.4, 0.13 * len(slab) + 1.9)
-    w = max(9.0, 0.09 * len(tlab) * 2 + 3.0)
-    fig, axes = plt.subplots(1, 2, figsize=(min(w, 20), h),
-                             gridspec_kw={'wspace': 0.06})
+    # Both panels carry BOTH axes. The panels only mean anything read against
+    # each other, so a reader must be able to confirm row i and column j are the
+    # same sample and target on each side -- labelling one panel makes a
+    # mismatch invisible. Right-panel row labels go on the right edge so the
+    # two matrices stay adjacent.
+    label_x = len(tlab) <= args.heatmap_label_max
+    h = max(3.6, 0.14 * len(slab) + (3.2 if label_x else 1.9))
+    w = max(11.0, 0.13 * len(tlab) * 2 + 5.0)
+    fig, axes = plt.subplots(1, 2, figsize=(min(w, 26), h),
+                             gridspec_kw={'wspace': 0.10})
     for ax, M, name in [(axes[0], Yo, 'measured'), (axes[1], Po, 'predicted')]:
         im = ax.imshow(M, aspect='auto', cmap=cmap, norm=norm,
                        interpolation='nearest')
         ax.set_title(name, color=INK, fontsize=11, loc='left', pad=8)
-        ax.set_xticks([])
         for sp in ax.spines.values():
             sp.set_visible(False)
-        if len(tlab) <= 45:
+        if label_x:
             ax.set_xticks(np.arange(len(tlab)))
-            ax.set_xticklabels([t[:26] for t in tlab], rotation=90, fontsize=5,
+            ax.set_xticklabels([t[:30] for t in tlab], rotation=90, fontsize=5,
                                color=INK_2)
+        else:
+            ax.set_xticks([])
+        ax.set_yticks(np.arange(len(slab)))
+        ax.set_yticklabels(slab, fontsize=6, color=INK_2)
         ax.tick_params(length=0)
-    axes[0].set_yticks(np.arange(len(slab)))
-    axes[0].set_yticklabels(slab, fontsize=6, color=INK_2)
-    axes[1].set_yticks([])
+    axes[1].yaxis.tick_right()
+    axes[1].tick_params(axis='y', length=0, labelsize=6, colors=INK_2)
+    if not label_x:
+        print(f'  heatmap: {len(tlab)} targets exceeds --heatmap_label_max '
+              f'({args.heatmap_label_max}); column labels omitted')
 
-    cb = fig.colorbar(im, ax=axes, shrink=0.72, pad=0.015)
+    # Pad clear of the right panel's row labels -- the colorbar is drawn after
+    # them and will otherwise sit on top.
+    cb = fig.colorbar(im, ax=axes, shrink=0.72, pad=0.075)
     cb.set_label('fitness', color=INK_2, fontsize=9)
     cb.ax.tick_params(colors=INK_2, labelsize=8, length=0)
     cb.outline.set_visible(False)
@@ -899,6 +912,9 @@ def main():
                          'strong responder')
     ap.add_argument('--heatmap_max_targets', type=int, default=60,
                     help='Heatmap: cap targets at the N most variable (0 = all)')
+    ap.add_argument('--heatmap_label_max', type=int, default=80,
+                    help='Heatmap: label columns when there are at most this '
+                         'many (rows are always labelled on both panels)')
     ap.add_argument('--no_heatmap', action='store_true',
                     help='Skip the measured-vs-predicted heatmap panels')
     ap.add_argument('--mark_thresholds', type=float, nargs='*',

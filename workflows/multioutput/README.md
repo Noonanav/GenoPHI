@@ -501,6 +501,13 @@ into whatever structure it has, which flatters the model. Holding the order fixe
 asks the honest question: does the prediction reproduce the structure the data
 has?
 
+**Both panels carry both axes** — rows labelled on the outer edge of each, columns
+labelled beneath both. The panels only mean anything read against each other, so
+a reader has to be able to confirm that row *i* and column *j* are the same
+sample and target on each side; labelling one panel would make a mismatch
+invisible. `--heatmap_label_max` (default 80) governs when column labels are
+dropped as unreadable.
+
 The scale is diverging with a neutral gray at zero (red positive, blue negative),
 because zero means "no effect" and polarity is real. `--heatmap_max_targets`
 (default 60) caps the columns at the most variable targets; `0` shows all.
