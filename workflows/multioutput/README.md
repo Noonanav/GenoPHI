@@ -493,6 +493,24 @@ mean detect_AUROC: 0.764 over all 12  ->  0.795 over 8 scorable
 Quote the scorable mean, and say how many targets it covers. Pass
 `--min_responders 0` to keep everything.
 
+`<label>_heatmap.png` shows the **measured and predicted profile matrices side
+by side**, the way TnSeq data is normally read. Rows and columns are clustered on
+the **measured** matrix and that order is applied unchanged to the predicted
+panel — clustering each separately would let the predicted panel arrange itself
+into whatever structure it has, which flatters the model. Holding the order fixed
+asks the honest question: does the prediction reproduce the structure the data
+has?
+
+The scale is diverging with a neutral gray at zero (red positive, blue negative),
+because zero means "no effect" and polarity is real. `--heatmap_max_targets`
+(default 60) caps the columns at the most variable targets; `0` shows all.
+
+This is the view that exposes *systematic* error. On PA14 the two major
+dependency blocks are reproduced clearly, but phages whose measured profile is
+flat come out faintly red — the model predicting a weak version of the commonest
+pattern rather than nothing. That is regression toward the training mean, and no
+per-target metric names it.
+
 Regression runs get **pooled ROC and PR curves** (`<label>_hit_roc.png`,
 `<label>_hit_pr.png`) computed over every (sample, target) pair with hits as the
 positive class — the curves behind the `detect_*` summaries. The PR curve is the

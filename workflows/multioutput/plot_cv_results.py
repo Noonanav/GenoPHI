@@ -50,6 +50,19 @@ SEQ = ['#cde2fb', '#b7d3f6', '#9ec5f4', '#86b6ef', '#6da7ec', '#5598e7',
        '#3987e5', '#2a78d6', '#256abf', '#1c5cab', '#184f95', '#104281',
        '#0d366b']
 
+# Diverging pair for signed magnitude (fitness): warm/cool poles with a NEUTRAL
+# GRAY midpoint, so zero reads as "nothing" rather than as a hue. The palette
+# specifies the pair (blue <-> red, midpoint #f0efec) and tables the blue arm;
+# the red arm below is anchored on its documented reds (#e34948 slot 8, #d03b3b
+# critical) because no red ramp is tabled. Never a rainbow.
+DIV_NEG = ['#0d366b', '#104281', '#184f95', '#1c5cab', '#256abf', '#2a78d6',
+           '#3987e5', '#5598e7', '#6da7ec', '#86b6ef', '#9ec5f4', '#b7d3f6',
+           '#cde2fb']
+DIV_MID = '#f0efec'
+DIV_POS = ['#fbdcdc', '#f6c2c2', '#f0a7a7', '#e98d8d', '#e36b6b', '#dc5252',
+           '#d03b3b', '#bd3232', '#a82a2a', '#932323', '#7d1c1c', '#671515',
+           '#500f0f']
+
 SURFACE = '#fcfcfb'
 INK = '#0b0b0b'
 INK_2 = '#52514e'
@@ -652,6 +665,97 @@ def hit_curves(label, preds, targets, out, args):
     return written
 
 
+def heatmap_panels(label, preds, targets, out, args):
+    """True vs predicted profile matrices, side by side, one shared scale.
+
+    The row and column ORDER is derived from the TRUE matrix alone and then
+    applied unchanged to the predicted one. Clustering each panel separately
+    would let the predicted panel arrange itself into whatever structure it has,
+    which flatters the model; holding the order fixed asks the honest question --
+    does the predicted matrix reproduce the structure the true data has?
+    """
+    from scipy.cluster.hierarchy import linkage, leaves_list
+    from scipy.spatial.distance import pdist
+    from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+
+    cols = [t for t in targets if t in preds.columns
+            and f'Prediction_{t}' in preds.columns]
+    if len(cols) < 3 or len(preds) < 3:
+        return []
+    Y = preds[cols].apply(pd.to_numeric, errors='coerce').values.astype(float)
+    P = preds[[f'Prediction_{t}' for t in cols]].apply(
+        pd.to_numeric, errors='coerce').values.astype(float)
+    Y = np.nan_to_num(Y)
+    P = np.nan_to_num(P)
+    samples = preds[preds.columns[0]].astype(str).tolist()
+
+    if args.heatmap_max_targets and len(cols) > args.heatmap_max_targets:
+        keep = np.argsort(-Y.std(axis=0))[:args.heatmap_max_targets]
+        keep = np.sort(keep)
+        print(f'  heatmap: showing {len(keep)} of {len(cols)} targets '
+              f'(most variable); --heatmap_max_targets 0 for all')
+        Y, P = Y[:, keep], P[:, keep]
+        cols = [cols[i] for i in keep]
+
+    def order(M, axis):
+        X = M if axis == 0 else M.T
+        if X.shape[0] < 3:
+            return np.arange(X.shape[0])
+        d = pdist(X, metric='euclidean')
+        if not np.all(np.isfinite(d)) or np.allclose(d, 0):
+            return np.arange(X.shape[0])
+        return leaves_list(linkage(d, method='average'))
+
+    ro, co = order(Y, 0), order(Y, 1)
+    Yo, Po = Y[np.ix_(ro, co)], P[np.ix_(ro, co)]
+    slab = [samples[i] for i in ro]
+    tlab = [cols[i] for i in co]
+
+    vmax = float(max(np.abs(Yo).max(), np.abs(Po).max()))
+    vmin = float(min(Yo.min(), Po.min()))
+    vmin = min(vmin, -0.1)
+    cmap = LinearSegmentedColormap.from_list(
+        'div', DIV_NEG + [DIV_MID] + DIV_POS)
+    norm = TwoSlopeNorm(vmin=vmin, vcenter=0.0, vmax=vmax)
+
+    h = max(3.4, 0.13 * len(slab) + 1.9)
+    w = max(9.0, 0.09 * len(tlab) * 2 + 3.0)
+    fig, axes = plt.subplots(1, 2, figsize=(min(w, 20), h),
+                             gridspec_kw={'wspace': 0.06})
+    for ax, M, name in [(axes[0], Yo, 'measured'), (axes[1], Po, 'predicted')]:
+        im = ax.imshow(M, aspect='auto', cmap=cmap, norm=norm,
+                       interpolation='nearest')
+        ax.set_title(name, color=INK, fontsize=11, loc='left', pad=8)
+        ax.set_xticks([])
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+        if len(tlab) <= 45:
+            ax.set_xticks(np.arange(len(tlab)))
+            ax.set_xticklabels([t[:26] for t in tlab], rotation=90, fontsize=5,
+                               color=INK_2)
+        ax.tick_params(length=0)
+    axes[0].set_yticks(np.arange(len(slab)))
+    axes[0].set_yticklabels(slab, fontsize=6, color=INK_2)
+    axes[1].set_yticks([])
+
+    cb = fig.colorbar(im, ax=axes, shrink=0.72, pad=0.015)
+    cb.set_label('fitness', color=INK_2, fontsize=9)
+    cb.ax.tick_params(colors=INK_2, labelsize=8, length=0)
+    cb.outline.set_visible(False)
+    fig.suptitle(f'{label} — held-out profiles, {len(slab)} samples x '
+                 f'{len(tlab)} targets\n'
+                 'rows and columns clustered on the MEASURED matrix; the same '
+                 'order is applied to both panels',
+                 color=INK, fontsize=11, x=0.01, ha='left')
+    fig.patch.set_facecolor(SURFACE)
+    path = os.path.join(out, f'{label}_heatmap.png')
+    fig.savefig(path, dpi=200, facecolor=SURFACE, bbox_inches='tight')
+    plt.close(fig)
+    print(f'  heatmap: {len(slab)} x {len(tlab)}, scale {vmin:.1f}..{vmax:.1f} '
+          'centred at 0')
+    return [path]
+
+
 def plot_regression(label, row, preds, out, args):
     targets = targets_for(row, 'detect_AUROC_')
     written = []
@@ -732,6 +836,10 @@ def plot_regression(label, row, preds, out, args):
 
     written += scatter_panel(label, row, preds, targets, out, args)
 
+    if preds is not None and not args.no_heatmap:
+        written += heatmap_panels(label, preds,
+                                  targets_for(row, 'detect_AUROC_'), out, args)
+
     if preds is not None:
         written += hit_curves(label, preds,
                               targets_for(row, 'detect_AUROC_'), out, args)
@@ -789,6 +897,10 @@ def main():
     ap.add_argument('--responder_threshold', type=float, default=4.0,
                     help='Regression: |value| above this counts as a genuine '
                          'strong responder')
+    ap.add_argument('--heatmap_max_targets', type=int, default=60,
+                    help='Heatmap: cap targets at the N most variable (0 = all)')
+    ap.add_argument('--no_heatmap', action='store_true',
+                    help='Skip the measured-vs-predicted heatmap panels')
     ap.add_argument('--mark_thresholds', type=float, nargs='*',
                     default=[2.0, 3.0, 4.0, 5.0],
                     help='Predicted values to mark on the PR curve and tabulate '

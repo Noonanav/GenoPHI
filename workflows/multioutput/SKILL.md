@@ -284,6 +284,12 @@ python plot_cv_results.py --run <label>=<run dir> [--run ...] --out <figdir>
 - Targets with 0–1 genuine hits are **unmeasurable, not failures**, and they
   drag any mean that includes them. `--min_responders` excludes them; report the
   scorable mean and how many targets it covers.
+- **Show `<label>_heatmap.png`** — measured vs predicted matrices, clustered on
+  the measured one and that order applied to both. This is how TnSeq data is
+  normally read and it exposes systematic error the per-target metrics cannot:
+  e.g. samples with a flat measured profile being predicted as a faint version of
+  the commonest pattern (regression toward the training mean). Never cluster the
+  two panels independently — that flatters the model.
 - **Read `<label>_hit_pr.png` before quoting precision or recall**, and pick the
   operating point from `<label>_operating_points.csv`. Ensemble averaging shrinks
   predictions toward zero, so the predicted threshold that recovers hits is NOT
