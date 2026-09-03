@@ -665,6 +665,99 @@ def hit_curves(label, preds, targets, out, args):
     return written
 
 
+def clade_structure(label, preds, targets, out, args):
+    """Is the phenotype structure the same as the phylogenetic structure?
+
+    Clusters samples on the MEASURED matrix, then compares that partition to the
+    clade labels. If the two agree, lineage and phenotype are confounded and a
+    leave-one-clade-out fold is also a leave-one-phenotype-out fold -- which is
+    the difference between "the model only recognises lineage" and "the fold was
+    unanswerable".
+    """
+    from scipy.cluster.hierarchy import linkage, fcluster, leaves_list
+    from scipy.spatial.distance import pdist
+    from sklearn.metrics import adjusted_rand_score, adjusted_mutual_info_score
+    from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm, ListedColormap
+
+    gm = pd.read_csv(args.group_metadata)
+    gcol = args.group_column if args.group_column in gm.columns else gm.columns[-1]
+    scol = args.group_strain_column if args.group_strain_column in gm.columns \
+        else gm.columns[0]
+    gmap = dict(zip(gm[scol].astype(str), gm[gcol].astype(str)))
+
+    cols = [t for t in targets if t in preds.columns]
+    Y = np.nan_to_num(preds[cols].apply(pd.to_numeric, errors='coerce').values.astype(float))
+    samples = preds[preds.columns[0]].astype(str).tolist()
+    keep = [i for i, s_ in enumerate(samples) if s_ in gmap]
+    Y, samples = Y[keep], [samples[i] for i in keep]
+    clades = [gmap[s_] for s_ in samples]
+    uc = sorted(set(clades))
+    if len(uc) < 2 or len(samples) < 4:
+        return []
+
+    if args.heatmap_max_targets and Y.shape[1] > args.heatmap_max_targets:
+        sel = np.sort(np.argsort(-Y.std(axis=0))[:args.heatmap_max_targets])
+        Y, cols = Y[:, sel], [cols[i] for i in sel]
+
+    D = pdist(Y, metric='euclidean')
+    Z = linkage(D, method='average')
+    pheno = fcluster(Z, t=len(uc), criterion='maxclust')
+    ari = adjusted_rand_score(clades, pheno)
+    ami = adjusted_mutual_info_score(clades, pheno)
+    print(f'  clade vs phenotype structure: ARI {ari:.3f}, AMI {ami:.3f} '
+          f'({len(uc)} clades, {len(set(pheno))} phenotype clusters)')
+
+    ro_ph = leaves_list(Z)                                   # phenotype order
+    ro_cl = sorted(range(len(samples)), key=lambda i: (clades[i], samples[i]))
+    co = leaves_list(linkage(pdist(Y.T, metric='euclidean'), method='average'))
+
+    cmap = LinearSegmentedColormap.from_list('div', DIV_NEG + [DIV_MID] + DIV_POS)
+    norm = TwoSlopeNorm(vmin=min(float(Y.min()), -0.1), vcenter=0.0,
+                        vmax=float(np.abs(Y).max()))
+    cl_colors = ListedColormap([SERIES[i % MAX_SERIES] for i in range(len(uc))])
+    cl_idx = {c: i for i, c in enumerate(uc)}
+
+    h = max(4.0, 0.14 * len(samples) + 2.4)
+    fig, axes = plt.subplots(
+        1, 4, figsize=(15.5, h), gridspec_kw={'width_ratios': [0.05, 1, 0.05, 1],
+                                              'wspace': 0.04})
+    for k, (ro, name) in enumerate([(ro_ph, 'rows clustered by PHENOTYPE'),
+                                    (ro_cl, 'rows grouped by CLADE')]):
+        strip, hm = axes[2 * k], axes[2 * k + 1]
+        lab = [clades[i] for i in ro]
+        strip.imshow(np.array([[cl_idx[c] for c in lab]]).T, aspect='auto',
+                     cmap=cl_colors, interpolation='nearest',
+                     vmin=-0.5, vmax=len(uc) - 0.5)
+        strip.set_xticks([])
+        strip.set_yticks(np.arange(len(ro)))
+        strip.set_yticklabels([samples[i] for i in ro], fontsize=6, color=INK_2)
+        strip.tick_params(length=0)
+        im = hm.imshow(Y[np.ix_(ro, co)], aspect='auto', cmap=cmap, norm=norm,
+                       interpolation='nearest')
+        hm.set_xticks([]); hm.set_yticks([])
+        hm.set_title(name, color=INK, fontsize=10, loc='left', pad=8)
+        for sp in list(strip.spines.values()) + list(hm.spines.values()):
+            sp.set_visible(False)
+
+    handles = [plt.Line2D([0], [0], marker='s', linestyle='', markersize=7,
+                          color=SERIES[i % MAX_SERIES],
+                          label=f'{c} (n={clades.count(c)})')
+               for i, c in enumerate(uc)]
+    leg = fig.legend(handles=handles, frameon=False, fontsize=8, ncol=min(len(uc), 8),
+                     loc='lower center', bbox_to_anchor=(0.5, -0.01))
+    for t in leg.get_texts():
+        t.set_color(INK_2)
+    fig.suptitle(f'{label} — MEASURED profiles, coloured by clade\n'
+                 f'clade vs phenotype agreement: ARI {ari:.2f}  '
+                 f'(1 = identical partitions, 0 = independent)',
+                 color=INK, fontsize=11, x=0.01, ha='left')
+    fig.patch.set_facecolor(SURFACE)
+    path = os.path.join(out, f'{label}_clade_structure.png')
+    fig.savefig(path, dpi=200, facecolor=SURFACE, bbox_inches='tight')
+    plt.close(fig)
+    return [path]
+
+
 def heatmap_panels(label, preds, targets, out, args):
     """True vs predicted profile matrices, side by side, one shared scale.
 
@@ -740,18 +833,24 @@ def heatmap_panels(label, preds, targets, out, args):
                                color=INK_2)
         else:
             ax.set_xticks([])
-        ax.set_yticks(np.arange(len(slab)))
-        ax.set_yticklabels(slab, fontsize=6, color=INK_2)
         ax.tick_params(length=0)
-    axes[1].yaxis.tick_right()
-    axes[1].tick_params(axis='y', length=0, labelsize=6, colors=INK_2)
+    axes[0].set_yticks(np.arange(len(slab)))
+    axes[0].set_yticklabels(slab, fontsize=6, color=INK_2)
+    if args.heatmap_label_both:
+        axes[1].set_yticks(np.arange(len(slab)))
+        axes[1].set_yticklabels(slab, fontsize=6, color=INK_2)
+        axes[1].yaxis.tick_right()
+        axes[1].tick_params(axis='y', length=0, labelsize=6, colors=INK_2)
+    else:
+        axes[1].set_yticks([])
     if not label_x:
         print(f'  heatmap: {len(tlab)} targets exceeds --heatmap_label_max '
               f'({args.heatmap_label_max}); column labels omitted')
 
     # Pad clear of the right panel's row labels -- the colorbar is drawn after
     # them and will otherwise sit on top.
-    cb = fig.colorbar(im, ax=axes, shrink=0.72, pad=0.075)
+    cb = fig.colorbar(im, ax=axes, shrink=0.72,
+                      pad=0.075 if args.heatmap_label_both else 0.02)
     cb.set_label('fitness', color=INK_2, fontsize=9)
     cb.ax.tick_params(colors=INK_2, labelsize=8, length=0)
     cb.outline.set_visible(False)
@@ -849,6 +948,10 @@ def plot_regression(label, row, preds, out, args):
 
     written += scatter_panel(label, row, preds, targets, out, args)
 
+    if preds is not None and args.group_metadata:
+        written += clade_structure(label, preds,
+                                   targets_for(row, 'detect_AUROC_'), out, args)
+
     if preds is not None and not args.no_heatmap:
         written += heatmap_panels(label, preds,
                                   targets_for(row, 'detect_AUROC_'), out, args)
@@ -910,11 +1013,21 @@ def main():
     ap.add_argument('--responder_threshold', type=float, default=4.0,
                     help='Regression: |value| above this counts as a genuine '
                          'strong responder')
+    ap.add_argument('--group_metadata', default=None,
+                    help='strain,group CSV (the CV fold definition). Adds a '
+                         'clade-annotated view of the MEASURED data and reports '
+                         'how far phenotype structure and lineage agree.')
+    ap.add_argument('--group_strain_column', default='strain')
+    ap.add_argument('--group_column', default='group')
     ap.add_argument('--heatmap_max_targets', type=int, default=60,
                     help='Heatmap: cap targets at the N most variable (0 = all)')
     ap.add_argument('--heatmap_label_max', type=int, default=80,
                     help='Heatmap: label columns when there are at most this '
                          'many (rows are always labelled on both panels)')
+    ap.add_argument('--heatmap_label_both', action='store_true',
+                    help='Repeat row labels on the predicted panel. Off by '
+                         'default (the order is identical by construction); '
+                         'useful when you want to verify that by eye.')
     ap.add_argument('--no_heatmap', action='store_true',
                     help='Skip the measured-vs-predicted heatmap panels')
     ap.add_argument('--mark_thresholds', type=float, nargs='*',
