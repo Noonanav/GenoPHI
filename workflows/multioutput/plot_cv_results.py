@@ -718,12 +718,19 @@ def clade_structure(label, preds, targets, out, args):
     cl_idx = {c: i for i, c in enumerate(uc)}
 
     h = max(4.0, 0.14 * len(samples) + 2.4)
+    # A dedicated spacer column between the two halves: the right half's row
+    # labels sit to the LEFT of its clade strip and would otherwise run into the
+    # left heatmap. wspace alone cannot do this, since strip and heatmap must
+    # stay flush within each half.
     fig, axes = plt.subplots(
-        1, 4, figsize=(15.5, h), gridspec_kw={'width_ratios': [0.05, 1, 0.05, 1],
-                                              'wspace': 0.04})
+        1, 5, figsize=(17.0, h),
+        gridspec_kw={'width_ratios': [0.05, 1, args.clade_panel_gap, 0.05, 1],
+                     'wspace': 0.04})
+    axes[2].set_visible(False)
+    halves = [(axes[0], axes[1]), (axes[3], axes[4])]
     for k, (ro, name) in enumerate([(ro_ph, 'rows clustered by PHENOTYPE'),
                                     (ro_cl, 'rows grouped by CLADE')]):
-        strip, hm = axes[2 * k], axes[2 * k + 1]
+        strip, hm = halves[k]
         lab = [clades[i] for i in ro]
         strip.imshow(np.array([[cl_idx[c] for c in lab]]).T, aspect='auto',
                      cmap=cl_colors, interpolation='nearest',
@@ -1017,6 +1024,10 @@ def main():
                     help='strain,group CSV (the CV fold definition). Adds a '
                          'clade-annotated view of the MEASURED data and reports '
                          'how far phenotype structure and lineage agree.')
+    ap.add_argument('--clade_panel_gap', type=float, default=0.30,
+                    help='Width of the gap between the two halves of the '
+                         'clade-structure figure, as a fraction of a heatmap '
+                         "panel's width. Raise it if long sample names collide.")
     ap.add_argument('--group_strain_column', default='strain')
     ap.add_argument('--group_column', default='group')
     ap.add_argument('--heatmap_max_targets', type=int, default=60,
