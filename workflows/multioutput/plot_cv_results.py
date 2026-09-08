@@ -484,6 +484,11 @@ def plot_profiles(label, prof, preds, targets, out, args):
     return [path, p2]
 
 
+def leg_handles_fix(ax):
+    """Legend swatches must be opaque even when the marks are near-transparent."""
+    return ax.collections
+
+
 def pooled_panel(label, preds, targets, out, args):
     """Every (sample, target) prediction in one panel.
 
@@ -538,12 +543,21 @@ def pooled_panel(label, preds, targets, out, args):
         for t in leg.get_texts():
             t.set_color(INK_2)
     else:
-        ax.scatter(Y[~hit], P[~hit], s=14, color=SERIES[0], alpha=0.45,
+        # Overplotting is the whole problem at these counts, so alpha and marker
+        # size follow the point count unless the user pins them. Hits stay more
+        # opaque than the bulk -- they are the minority that must remain visible.
+        a = args.pooled_alpha if args.pooled_alpha is not None \
+            else float(np.clip(2000.0 / len(Y), 0.06, 0.5))
+        sz = args.pooled_size if args.pooled_size is not None \
+            else float(np.clip(6000.0 / len(Y), 3.0, 16.0))
+        ax.scatter(Y[~hit], P[~hit], s=sz, color=SERIES[0], alpha=a,
                    linewidths=0, zorder=3,
                    label=f'not a hit (n={int((~hit).sum())})')
-        ax.scatter(Y[hit], P[hit], s=22, color=SERIES[1], alpha=0.8,
-                   linewidths=0, zorder=4,
+        ax.scatter(Y[hit], P[hit], s=sz * 1.5, color=SERIES[1],
+                   alpha=min(1.0, a * 2.2), linewidths=0, zorder=4,
                    label=f'hit (y > {cut:g}), n={int(hit.sum())}')
+        for h in leg_handles_fix(ax):
+            h.set_alpha(1.0)
         leg = ax.legend(frameon=False, fontsize=8, loc='upper left')
         for t in leg.get_texts():
             t.set_color(INK_2)
@@ -1049,6 +1063,12 @@ def main():
                     choices=['auto', 'scatter', 'density'],
                     help='Pooled all-predictions panel: scatter, hexbin density, '
                          'or auto by point count')
+    ap.add_argument('--pooled_alpha', type=float, default=None,
+                    help='Pooled scatter: marker alpha (default: scaled by point '
+                         'count, 0.06-0.5)')
+    ap.add_argument('--pooled_size', type=float, default=None,
+                    help='Pooled scatter: marker area (default: scaled by point '
+                         'count, 3-16)')
     ap.add_argument('--pooled_max_points', type=int, default=4000,
                     help='Above this many points, auto switches to density')
     ap.add_argument('--profile_metric', default='pearson',
