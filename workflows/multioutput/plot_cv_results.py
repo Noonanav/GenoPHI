@@ -543,13 +543,11 @@ def pooled_panel(label, preds, targets, out, args):
         for t in leg.get_texts():
             t.set_color(INK_2)
     else:
-        # Overplotting is the whole problem at these counts, so alpha and marker
-        # size follow the point count unless the user pins them. Hits stay more
-        # opaque than the bulk -- they are the minority that must remain visible.
-        a = args.pooled_alpha if args.pooled_alpha is not None \
-            else float(np.clip(2000.0 / len(Y), 0.06, 0.5))
-        sz = args.pooled_size if args.pooled_size is not None \
-            else float(np.clip(6000.0 / len(Y), 3.0, 16.0))
+        # Alpha and size are CONSTANT, not scaled to point count: apparent
+        # density is then comparable between panels, so a sparser-looking cloud
+        # means fewer points rather than a different rendering. Hits keep more
+        # opacity than the bulk -- they are the minority the panel exists to show.
+        a, sz = args.pooled_alpha, args.pooled_size
         ax.scatter(Y[~hit], P[~hit], s=sz, color=SERIES[0], alpha=a,
                    linewidths=0, zorder=3,
                    label=f'not a hit (n={int((~hit).sum())})')
@@ -1063,12 +1061,11 @@ def main():
                     choices=['auto', 'scatter', 'density'],
                     help='Pooled all-predictions panel: scatter, hexbin density, '
                          'or auto by point count')
-    ap.add_argument('--pooled_alpha', type=float, default=None,
-                    help='Pooled scatter: marker alpha (default: scaled by point '
-                         'count, 0.06-0.5)')
-    ap.add_argument('--pooled_size', type=float, default=None,
-                    help='Pooled scatter: marker area (default: scaled by point '
-                         'count, 3-16)')
+    ap.add_argument('--pooled_alpha', type=float, default=0.15,
+                    help='Pooled scatter: marker alpha. Constant by design so '
+                         'panels from different runs are visually comparable.')
+    ap.add_argument('--pooled_size', type=float, default=8.0,
+                    help='Pooled scatter: marker area. Constant, as above.')
     ap.add_argument('--pooled_max_points', type=int, default=4000,
                     help='Above this many points, auto switches to density')
     ap.add_argument('--profile_metric', default='pearson',
