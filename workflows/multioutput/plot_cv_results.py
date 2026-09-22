@@ -90,6 +90,19 @@ def style_axes(ax, xlabel='', ylabel='', title=''):
         ax.set_title(title, color=INK, fontsize=12, loc='left', pad=12)
 
 
+DIAG = {}
+
+
+def diag(label, key, value):
+    """Record a value the run already computed, so it lands in a table.
+
+    Everything here is computed anyway for the figures and the console summary;
+    this only persists it. A number nobody can cite from a file is a number that
+    exists only in somebody's scrollback.
+    """
+    DIAG.setdefault(label, {})[key] = value
+
+
 def load_run(path):
     """Return (metrics_row, predictions_df) for a finished CV run directory."""
     mpath = os.path.join(path, 'cv_performance', 'model_performance_metrics.csv')
@@ -575,6 +588,25 @@ def pooled_panel(label, preds, targets, out, args):
     plt.close(fig)
     print(f'  pooled: {len(Y):,} predictions, r={r:.3f}, rho={rho:.3f} '
           f'({style})')
+    diag(label, 'pooled_n', len(Y))
+    diag(label, 'pooled_pearson', round(float(r), 4))
+    diag(label, 'pooled_spearman', round(float(rho), 4))
+    diag(label, 'pooled_n_hits', int(hit.sum()))
+    # Between-sample spread and mutual similarity of predicted profiles: how far
+    # the model has collapsed toward emitting one average profile for everyone.
+    Ym = preds[cols].apply(pd.to_numeric, errors='coerce').values.astype(float)
+    Pm = preds[[f'Prediction_{t}' for t in cols]].apply(
+        pd.to_numeric, errors='coerce').values.astype(float)
+    Ym, Pm = np.nan_to_num(Ym), np.nan_to_num(Pm)
+    sd_m, sd_p = float(Ym.std(axis=0).mean()), float(Pm.std(axis=0).mean())
+    Cp, Cm = np.corrcoef(Pm), np.corrcoef(Ym)
+    iu = np.triu_indices_from(Cp, 1)
+    diag(label, 'between_sample_sd_measured', round(sd_m, 4))
+    diag(label, 'between_sample_sd_predicted', round(sd_p, 4))
+    diag(label, 'predicted_sd_frac_of_measured',
+         round(sd_p / sd_m, 4) if sd_m else float('nan'))
+    diag(label, 'median_pairwise_r_predicted', round(float(np.median(Cp[iu])), 4))
+    diag(label, 'median_pairwise_r_measured', round(float(np.median(Cm[iu])), 4))
     return [path]
 
 
@@ -673,6 +705,14 @@ def hit_curves(label, preds, targets, out, args):
               f'(base {rate:.3f}, {ap / rate:.1f}x)')
         print(f'    best F1 at predicted > {best.predicted_gt:g}: '
               f'precision {best.precision:.3f}, recall {best.recall:.3f}')
+        diag(label, 'pooled_hit_AUROC', round(float(auc), 4))
+        diag(label, 'pooled_hit_AUPR', round(float(ap), 4))
+        diag(label, 'hit_base_rate', round(float(rate), 4))
+        diag(label, 'pooled_hit_AUPR_over_base', round(float(ap / rate), 3))
+        diag(label, 'best_F1_threshold', float(best.predicted_gt))
+        diag(label, 'best_F1_precision', float(best.precision))
+        diag(label, 'best_F1_recall', float(best.recall))
+        diag(label, 'best_F1', float(best.F1))
         written.append(tp)
     return written
 
@@ -718,6 +758,9 @@ def clade_structure(label, preds, targets, out, args):
     ami = adjusted_mutual_info_score(clades, pheno)
     print(f'  clade vs phenotype structure: ARI {ari:.3f}, AMI {ami:.3f} '
           f'({len(uc)} clades, {len(set(pheno))} phenotype clusters)')
+    diag(label, 'clade_vs_phenotype_ARI', round(float(ari), 4))
+    diag(label, 'clade_vs_phenotype_AMI', round(float(ami), 4))
+    diag(label, 'n_clades', len(uc))
 
     ro_ph = leaves_list(Z)                                   # phenotype order
     ro_cl = sorted(range(len(samples)), key=lambda i: (clades[i], samples[i]))
@@ -903,6 +946,11 @@ def plot_regression(label, row, preds, out, args):
                   f'{args.hit_threshold:g} ({len(recomputed)} scorable targets)')
             print(f'    mean AUROC: {np.nanmean(rep):.3f} as reported '
                   f'(relative top fraction)  ->  {np.mean(new):.3f} on real hits')
+            diag(label, 'hit_threshold', float(args.hit_threshold))
+            diag(label, 'mean_detect_AUROC_reported_topfrac',
+                 round(float(np.nanmean(rep)), 4))
+            diag(label, 'mean_detect_AUROC_on_hits', round(float(np.mean(new)), 4))
+            diag(label, 'n_scorable_targets_recomputed', len(recomputed))
             # Overwrite so bars, scatter ordering and the table all agree.
             for t, v in recomputed.items():
                 row[f'detect_AUROC_{t}'] = v['auroc']
@@ -930,6 +978,12 @@ def plot_regression(label, row, preds, out, args):
             print(f'  mean detect_AUROC: {np.nanmean(vals):.3f} over all '
                   f'{len(targets)}  ->  {np.nanmean(kept):.3f} over {len(keep)} '
                   'scorable')
+            diag(label, 'mean_detect_AUROC_all_targets',
+                 round(float(np.nanmean(vals)), 4))
+            diag(label, 'mean_detect_AUROC_scorable_only',
+                 round(float(np.nanmean(kept)), 4))
+            diag(label, 'n_targets_total', len(targets) + dropped)
+            diag(label, 'n_targets_excluded_too_few_hits', dropped)
         targets = keep
     if not targets:
         print('  no scorable targets; nothing plotted')
@@ -991,11 +1045,21 @@ def plot_regression(label, row, preds, out, args):
             print(f'  profile correlation ({args.profile_metric}): median '
                   f'{prof[args.profile_metric].median():.3f} over '
                   f'{len(prof)} samples')
+            diag(label, 'profile_metric', args.profile_metric)
+            diag(label, 'profile_r_median_all',
+                 round(float(prof[args.profile_metric].median()), 4))
+            diag(label, 'n_samples_profiled', len(prof))
             if has.any() and (~has).any():
                 print(f'     with >=1 hit (n={int(has.sum())}): '
                       f'{prof[args.profile_metric][has].median():.3f}   '
                       f'no hits (n={int((~has).sum())}): '
                       f'{prof[args.profile_metric][~has].median():.3f}')
+                diag(label, 'profile_r_median_with_hits',
+                     round(float(prof[args.profile_metric][has].median()), 4))
+                diag(label, 'profile_r_median_no_hits',
+                     round(float(prof[args.profile_metric][~has].median()), 4))
+                diag(label, 'n_samples_with_hits', int(has.sum()))
+                diag(label, 'n_samples_no_hits', int((~has).sum()))
             prof.to_csv(os.path.join(out, f'{label}_profile_correlations.csv'),
                         index=False)
             written += plot_profiles(
@@ -1104,6 +1168,11 @@ def main():
     # values must also be readable as text.
     tbl = os.path.join(args.out, 'metrics_table.csv')
     pd.concat(table_rows, axis=1).to_csv(tbl)
+
+    if DIAG:
+        dg = os.path.join(args.out, 'run_diagnostics.csv')
+        pd.DataFrame(DIAG).to_csv(dg)
+        print(f'  diagnostics -> {dg}')
     print(f'\n{len(all_written)} figure(s) + table -> {args.out}')
     for p in all_written:
         print(f'  {p}')
